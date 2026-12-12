@@ -237,7 +237,7 @@ class GameIoMcpServer:
         return handle
 
     async def _observe(self) -> CallToolResult:
-        """Return the latest cached game image and its observation_id."""
+        """Return the latest available video frame and its observation_id."""
         try:
             observation = await self._observe_call()
         except ObservationError as error:
@@ -247,7 +247,8 @@ class GameIoMcpServer:
     @staticmethod
     def _input_description() -> str:
         return (
-            "Run the sequence and return the latest cached image, which may predate the input. "
+            "Execute the input sequence, release all inputs, "
+            "and return the latest available video frame. "
             "Set capture_interval_ms for periodic images (32 maximum including the final image). "
             f"Request deadline: {TOOL_TIMEOUT_SECONDS} seconds.\n"
             + GameIoMcpServer._steps_description()
