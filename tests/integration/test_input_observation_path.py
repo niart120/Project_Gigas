@@ -280,6 +280,7 @@ def test_encoding_failure_preserves_input_and_allows_following_operation(
         asyncio.run(scenario(writer))
 
 
+@pytest.mark.usefixtures("distinct_observation_times")
 @pytest.mark.parametrize("boundary", ["input_start", "image"])
 def test_save_failure_preserves_returned_input_image_and_next_operation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
