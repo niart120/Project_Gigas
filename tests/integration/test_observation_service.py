@@ -1,8 +1,10 @@
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 
@@ -110,7 +112,6 @@ def test_record_failure_reaches_shared_failure_callback(
         writer.close()
 
 
-@pytest.mark.usefixtures("distinct_observation_times")
 def test_observe_uses_cached_frame_and_retains_its_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -127,6 +128,10 @@ def test_observe_uses_cached_frame_and_retains_its_time(
                 await service.observe()
             assert failed.value.code == "OBSERVATION_ENCODING_ERROR"
         assert (writer.path / "events.jsonl").read_bytes() == b""
+        instant = datetime(2026, 12, 13, 0, 0, 0, 999000, tzinfo=UTC)
+        clock = Mock(wraps=datetime)
+        clock.now.side_effect = [instant, instant, instant + timedelta(milliseconds=1)]
+        monkeypatch.setattr(observation_module, "datetime", clock)
         first = await asyncio.wait_for(service.observe(), timeout=3)
         second = await asyncio.wait_for(service.observe(), timeout=3)
         assert first.source_frame == second.source_frame
@@ -136,6 +141,7 @@ def test_observe_uses_cached_frame_and_retains_its_time(
         await service.drain()
         await recording.drain()
         assert (writer.path / first.image_path).read_bytes() == first.png_bytes
+        assert (writer.path / second.image_path).read_bytes() == second.png_bytes
 
     try:
         asyncio.run(scenario())

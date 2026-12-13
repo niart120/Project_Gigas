@@ -17,6 +17,12 @@ MAX_PNG_BYTES = 32 * 1024 * 1024
 type ObservationResolution = Literal["original", "full_hd", "hd", "960x540", "640x360"]
 
 
+def current_observation_id() -> str:
+    """Return the local timestamp used for observation IDs and PNG filenames."""
+    now = datetime.now(UTC).astimezone()
+    return f"{now:%Y%m%dT%H%M%S}-{now.microsecond // 1000:03d}"
+
+
 class ObservationError(ValueError):
     """An observation failed with a stable reason code and a displayable message."""
 
@@ -104,10 +110,8 @@ class Observation:
         if not success or encoded is None or not 0 < encoded.nbytes <= MAX_PNG_BYTES:
             message = "観測画像を32 MiB以内のPNGに符号化できません"
             raise ObservationError("OBSERVATION_ENCODING_ERROR", message)
-        generated_at = datetime.now(UTC).astimezone()
-        observation_id = f"{generated_at:%Y%m%dT%H%M%S}-{generated_at.microsecond // 1000:03d}"
         return cls(
-            observation_id,
+            current_observation_id(),
             frame.captured_at,
             FrameSource(frame.generation, frame.sequence, frame.width, frame.height),
             encoded.tobytes(),
