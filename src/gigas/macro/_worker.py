@@ -1,5 +1,7 @@
 """One-shot isolated entry point. Only this file and the SDK enter the runtime."""
 
+import _winapi
+import ctypes
 import io
 import json
 import msvcrt
@@ -11,12 +13,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import cv2  # noqa: F401 -- preload before accepting the project.
-import numpy  # noqa: F401
+import numpy as np
 
 if TYPE_CHECKING:
-    from gigas.macro._sdk import Game
+    from gigas.macro._sdk import Frame, Game
 else:
-    from _sdk import Game
+    from _sdk import Frame, Game
 
 
 def _main() -> None:
@@ -43,6 +45,19 @@ def _main() -> None:
         if error is not None:
             raise ValueError(error)
 
+    addr = _winapi.MapViewOfFile(int(sys.argv[2]), 4, 0, 0, 0)
+
+    def observe() -> Frame:
+        post("observe")
+        shape = receive()
+        if isinstance(shape, str):
+            raise RuntimeError(shape)  # noqa: TRY004 -- the parent reports a capture error.
+        if not isinstance(shape, list):
+            raise TypeError
+        height, width = shape
+        data = ctypes.string_at(addr, height * width * 3)
+        return Frame(np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3))
+
     post("ready")
     request = receive()
     if not isinstance(request, dict):
@@ -58,7 +73,7 @@ def _main() -> None:
         sys.argv = [str(path)]
         module = runpy.run_path(str(path))
         function = module[request["entrypoint"]]
-        result = function(Game(send), **request["args"])
+        result = function(Game(send, observe), **request["args"])
         post("result", result)
     except BaseException:  # noqa: BLE001 -- SystemExit must report a failed invocation too.
         post("error", traceback.format_exc()[-16384:])

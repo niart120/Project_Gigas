@@ -2,12 +2,14 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Literal, Self, cast
 
 import cv2
 import numpy as np
 
 if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
     from gigas.game_io.capture.models import Frame
 
 MAX_PNG_BYTES = 32 * 1024 * 1024
@@ -92,34 +94,9 @@ class Observation:
         Raises:
             ObservationError: Dimensions, resolution, resizing, or encoding are invalid.
         """
-        if not (16 <= frame.width <= 3840 and 16 <= frame.height <= 2160):
-            message = "観測画像の寸法が対応範囲外です"
-            raise ObservationError("OBSERVATION_ENCODING_ERROR", message)
-        width, height = frame.width, frame.height
-        if resolution == "original":
-            bounds = (width, height)
-        elif resolution == "full_hd":
-            bounds = (1920, 1080)
-        elif resolution == "hd":
-            bounds = (1280, 720)
-        elif resolution == "960x540":
-            bounds = (960, 540)
-        elif resolution == "640x360":
-            bounds = (640, 360)
-        else:
-            message = "観測解像度が対応範囲外です"
-            raise ObservationError("OBSERVATION_ENCODING_ERROR", message)
-        if width > bounds[0] or height > bounds[1]:
-            if width * bounds[1] >= height * bounds[0]:
-                height = max(1, height * bounds[0] // width)
-                width = bounds[0]
-            else:
-                width = max(1, width * bounds[1] // height)
-                height = bounds[1]
-        pixels = np.frombuffer(frame.bgr, dtype=np.uint8).reshape(frame.height, frame.width, 3)
         try:
-            if (width, height) != (frame.width, frame.height):
-                pixels = cv2.resize(pixels, (width, height), interpolation=cv2.INTER_AREA)
+            pixels = resized_bgr(frame, resolution)
+            height, width = pixels.shape[:2]
             success, encoded = cv2.imencode(".png", pixels)
         except cv2.error as error:
             message = f"観測画像の加工・PNG符号化に失敗しました: {error}"
@@ -137,3 +114,35 @@ class Observation:
             width,
             height,
         )
+
+
+def resized_bgr(frame: "Frame", resolution: ObservationResolution) -> "NDArray[np.uint8]":
+    """Return contiguous BGR pixels using the same bounds for PNG and macro transfers."""
+    if not (16 <= frame.width <= 3840 and 16 <= frame.height <= 2160):
+        message = "観測画像の寸法が対応範囲外です"
+        raise ObservationError("OBSERVATION_ENCODING_ERROR", message)
+    width, height = frame.width, frame.height
+    if resolution == "original":
+        bounds = (width, height)
+    elif resolution == "full_hd":
+        bounds = (1920, 1080)
+    elif resolution == "hd":
+        bounds = (1280, 720)
+    elif resolution == "960x540":
+        bounds = (960, 540)
+    elif resolution == "640x360":
+        bounds = (640, 360)
+    else:
+        message = "観測解像度が対応範囲外です"
+        raise ObservationError("OBSERVATION_ENCODING_ERROR", message)
+    if width > bounds[0] or height > bounds[1]:
+        if width * bounds[1] >= height * bounds[0]:
+            height = max(1, height * bounds[0] // width)
+            width = bounds[0]
+        else:
+            width = max(1, width * bounds[1] // height)
+            height = bounds[1]
+    pixels = np.frombuffer(frame.bgr, dtype=np.uint8).reshape(frame.height, frame.width, 3)
+    if (width, height) != (frame.width, frame.height):
+        pixels = cv2.resize(pixels, (width, height), interpolation=cv2.INTER_AREA)
+    return cast("NDArray[np.uint8]", pixels)

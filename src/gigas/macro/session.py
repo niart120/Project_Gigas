@@ -12,8 +12,11 @@ from gigas.macro._process import ProtocolError, Worker
 from gigas.macro._runtime import Runtime
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
+    from gigas.game_io.capture.models import Frame
+    from gigas.game_io.observation import ObservationResolution
     from gigas.services.input import StateSender
 
 logger = logging.getLogger(__name__)
@@ -101,6 +104,10 @@ class Invocation:
     session: MacroSession
     request: MacroRequest
     started: float = field(default_factory=lambda: asyncio.get_running_loop().time())
+    latest: "Callable[[],Frame|None]" = field(default=lambda: None)
+    resolution: "ObservationResolution" = "full_hd"
+    observations: int = 0
+    observation_failures: int = 0
     worker: Worker | None = None
     reason: str = "interrupted"
     value: object = None
@@ -141,6 +148,15 @@ class Invocation:
                 self.reason = "exception"
                 self.error = value[-16384:]
                 return
+            if kind == "observe" and value is None:
+                self.observations += 1
+                frame = self.latest()
+                if frame is None:
+                    self.observation_failures += 1
+                    await worker.reply("観測できる映像がありません")
+                elif not await worker.publish(frame, self.resolution):
+                    self.observation_failures += 1
+                continue
             if kind != "input":
                 message = "未知のマクロ要求です"
                 raise ProtocolError(message)

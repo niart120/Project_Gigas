@@ -6,11 +6,14 @@ import os
 import py_compile
 import sys
 import tempfile
+import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import win32security as sec
 from tests.integration.test_input_service import Device
+from tests.integration.test_observation_storage import sample_frame
 
 from gigas.game_io.input.models import InputState
 from gigas.macro.session import Invocation, MacroRequest, MacroSession
@@ -72,16 +75,38 @@ def play(game, *, n):
         device.pressed.clear()
         device.calls.clear()
         invocation = Invocation(session, MacroRequest("run.py", entrypoint, args or {}, limit))
+        if mode == "branch":
+            first = replace(sample_frame(1280, 720), bgr=bytes([2, 3, 4]) * (1280 * 720))
+            frames = iter([first, first, None, replace(first, bgr=bytes(len(first.bgr)))])
+            invocation.latest = lambda: next(frames)
+            invocation.resolution = "640x360"
+        publishing = threading.Event()
+        resume = threading.Event()
+        if mode == "transfer":
+            worker = await session.ready()
+            publish = worker._publish
+
+            def paused(*args):
+                publishing.set()
+                assert resume.wait(5)
+                return publish(*args)
+
+            worker._publish = paused
+            invocation.latest = sample_frame
         admitted = service.start_macro(invocation.drive)
         assert not isinstance(admitted, OperationResult)
         if stop:
             await asyncio.wait_for(device.pressed.wait(), 3)
-            await asyncio.sleep(0.04)
+            if mode == "transfer":
+                assert await asyncio.to_thread(publishing.wait, 3)
+            else:
+                await asyncio.sleep(0.04)
             service.stop()
         at = time.perf_counter()
         result = await asyncio.wait_for(admitted[1], 8)
         elapsed = time.perf_counter() - at
         await invocation.finish()
+        resume.set()
         output = invocation.output()
         print(
             mode,
@@ -128,6 +153,7 @@ def play(game, *, n):
             == "interrupted"
         )
         assert await run("deadline", pre + "game.wait(3600000)", limit=0.2) == "timeout"
+        assert await run("transfer", pre + "game.observe()", stop=True) == "interrupted"
         assert await run("crash", pre + "os._exit(7)") == "protocol_error"
         assert (
             await run("broken", pre + "os.closerange(3,512)\n        while True: pass")
@@ -142,6 +168,30 @@ def play(game, *, n):
             )
             == "completed"
         )
+        assert (
+            await run(
+                "branch",
+                """def run(game):
+    a=game.observe().bgr
+    before=a[:4,:4]
+    assert not a.flags.writeable and a.shape==(360,640,3)
+    assert a[0,0].tolist()==[2,3,4]
+    assert (a==game.observe().bgr).all()
+    game.press("A",2)
+    try:
+        game.observe()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError()
+    if game.observe().bgr[0,0,0]==2:
+        game.press("A",2)
+    assert before[0,0].tolist()==[2,3,4]
+""",
+            )
+            == "completed"
+        )
+        assert device.calls == [InputState(("A",)), InputState()]
         assert fake.read_bytes() == b"outside"
     finally:
         await service.close()

@@ -1,6 +1,8 @@
 """Parent-owned job, one private command pipe pair and bounded stream tails."""
 
+import _winapi
 import asyncio
+import ctypes
 import json
 import msvcrt
 import os
@@ -8,14 +10,18 @@ import threading
 from contextlib import ExitStack
 from typing import TYPE_CHECKING
 
+import cv2
 import win32api
 import win32event
 
+from gigas.game_io.observation import ObservationError, resized_bgr
 from gigas.macro._windows import launch, make_job
 
 if TYPE_CHECKING:
     from typing import BinaryIO
 
+    from gigas.game_io.capture.models import Frame
+    from gigas.game_io.observation import ObservationResolution
     from gigas.macro._runtime import Runtime
 
 _LIMIT = 1_048_576
@@ -68,9 +74,22 @@ class Worker:
             stderr, err = _pipe(stack, child, write=False)
             group = make_job()
             stack.callback(group.Close)
-            for handle in (source, response, out, err):
+            mapping = _winapi.CreateFileMapping(-1, 0, 4, 0, 3840 * 2160 * 3, "")
+            stack.callback(win32api.CloseHandle, mapping)
+            self._addr = _winapi.MapViewOfFile(mapping, 2, 0, 0, 0)
+            stack.callback(_winapi.UnmapViewOfFile, self._addr)
+            self._copy_lock = threading.Lock()
+            self._closed = False
+            for handle in (source, response, out, err, mapping):
                 os.set_handle_inheritable(handle, True)
-            argv = [str(runtime.folder / "python.exe"), "-ISBu", "-m", "_worker", str(response)]
+            argv = [
+                str(runtime.folder / "python.exe"),
+                "-ISBu",
+                "-m",
+                "_worker",
+                str(response),
+                str(mapping),
+            ]
             process = launch(
                 runtime.sid,
                 runtime.folder,
@@ -78,7 +97,7 @@ class Worker:
                 int(group),
                 [source, out, err],
                 desktop=runtime.desktop,
-                handles=[response],
+                handles=[response, mapping],
             )
             stack.callback(win32api.CloseHandle, process)
             self._process = process
@@ -87,9 +106,29 @@ class Worker:
             self.stderr = _Tail(stderr)
             self._resources = stack.pop_all()
 
+    def _publish(self, frame: "Frame", resolution: "ObservationResolution") -> tuple[int, int]:
+        pixels = resized_bgr(frame, resolution)
+        with self._copy_lock:
+            if self._closed:
+                raise ProtocolError
+            ctypes.memmove(self._addr, pixels.ctypes.data, pixels.nbytes)
+        return pixels.shape[:2]
+
+    async def publish(self, frame: "Frame", resolution: "ObservationResolution") -> bool:
+        async with asyncio.timeout(IPC_TIMEOUT):
+            try:
+                shape = await asyncio.to_thread(self._publish, frame, resolution)
+            except (ObservationError, cv2.error) as error:
+                await self.reply(str(error))
+                return False
+            await self.reply(shape)
+            return True
+
     def close(self) -> None:
         with self._resources:
             self._group.Close()
+            with self._copy_lock:
+                self._closed = True
             if win32event.WaitForSingleObject(self._process, 5000) != 0:
                 message = "マクロの終了を確認できません"
                 raise TimeoutError(message)

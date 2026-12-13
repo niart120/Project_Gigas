@@ -17,6 +17,19 @@ if TYPE_CHECKING:
     from collections.abc import Generator
 
 
+def ocr_available() -> bool:
+    """Return whether the optional CPU engine and bundled models are installed."""
+    libs = Path(sysconfig.get_path("purelib"))
+    return (libs / "onnxruntime").is_dir() and all(
+        (libs / "rapidocr" / "models" / name).is_file()
+        for name in (
+            "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+            "PP-OCRv6_det_small.onnx",
+            "PP-OCRv6_rec_small.onnx",
+        )
+    )
+
+
 def _stage(dst: Path) -> None:
     base = Path(sys.base_prefix)
     for file in [base / "python.exe", *base.glob("*.dll")]:
@@ -30,7 +43,33 @@ def _stage(dst: Path) -> None:
             ),
         )
     libs = Path(sysconfig.get_path("purelib"))
-    for name in ("numpy", "numpy.libs", "cv2"):
+    modules = ["numpy", "numpy.libs", "cv2"]
+    if ocr_available():
+        modules.extend(
+            [
+                "rapidocr",
+                "onnxruntime",
+                "pyclipper",
+                "shapely",
+                "shapely.libs",
+                "PIL",
+                "colorlog",
+                "yaml",
+                "tqdm",
+                "omegaconf",
+                "requests",
+                "urllib3",
+                "charset_normalizer",
+                "idna",
+                "certifi",
+                "packaging",
+                "flatbuffers",
+                "google/protobuf",
+                "colorama",
+            ]
+        )
+        shutil.copyfile(libs / "six.py", dst / "Lib" / "six.py")
+    for name in modules:
         shutil.copytree(
             libs / name, dst / "Lib" / name, ignore=shutil.ignore_patterns("__pycache__", "tests")
         )

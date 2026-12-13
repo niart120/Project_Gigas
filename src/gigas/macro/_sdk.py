@@ -2,10 +2,14 @@
 
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
+
+    import numpy as np
+    from numpy.typing import NDArray
 
 type Buttons = str | list[str] | None
 type Pair = tuple[int, int] | None
@@ -67,13 +71,34 @@ class Held:
         self._game._change(self, _state(buttons, left_stick, right_stick, touch))
 
 
+@dataclass(frozen=True, slots=True)
+class Frame:
+    """Read-only BGR pixels, independent of subsequent observations."""
+
+    bgr: "NDArray[np.uint8]"
+
+
 class Game:
     """Input interface supplied to the macro's entry point."""
 
-    def __init__(self, send: "Callable[[_State],None]") -> None:
+    def __init__(
+        self, send: "Callable[[_State],None]", observe: "Callable[[],Frame]|None" = None
+    ) -> None:
         self._send = send
+        self._observe = observe
         self._layers: dict[Held, _State] = {}
         self._last: _State = {"buttons": []}
+
+    def observe(self) -> Frame:
+        """Copy the latest frame, which can be the same as the last one.
+
+        Raises:
+            RuntimeError: No valid frame is currently available.
+        """
+        if self._observe is None:
+            message = "映像がありません"
+            raise RuntimeError(message)
+        return self._observe()
 
     def _change(self, held: Held, value: _State | None) -> None:
         layers = self._layers.copy()
