@@ -46,7 +46,24 @@ async def check(root):
     script.write_text("""import helper
 from pathlib import Path
 def play(game, *, n):
-    import subprocess,sys
+    import ctypes as c, socket, subprocess,sys
+    token=c.c_void_p()
+    adv=c.windll.advapi32
+    assert adv.OpenProcessToken(c.c_void_p(-1), 8, c.byref(token))
+    try:
+        priv=c.create_string_buffer(4096)
+        assert adv.GetTokenInformation(token, 3, priv, len(priv), c.byref(c.c_uint()))
+        count=c.c_uint.from_buffer(priv).value
+        shutdown=c.c_uint64()
+        assert adv.LookupPrivilegeValueW(None, "SeShutdownPrivilege", c.byref(shutdown))
+        assert shutdown.value not in [
+            c.c_uint64.from_buffer(priv, 4+12*i).value for i in range(count)
+        ]
+    finally:
+        c.windll.kernel32.CloseHandle(token)
+    with socket.socket() as sock:
+        sock.settimeout(1)
+        assert sock.connect_ex(("127.0.0.1", 1))==10013
     try:
         subprocess.run([sys.executable, "-ISB", "-c","pass"],check=True)
     except OSError as exc:

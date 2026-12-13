@@ -729,6 +729,11 @@ class ApplicationShell(QObject):
                     "Codexの接続状態を保存できませんでした。接続状態は変更していません。"
                     "設定ファイルと詳細を確認し、接続または切断をやり直してください。"
                     if request.connection_memory
+                    else (
+                        "マクロの許可設定を保存できませんでした。従来の設定が有効です。"
+                        "詳細を確認し、プロジェクトの編集から再度保存してください。"
+                    )
+                    if request.snapshot.macros.projects != self.baseline.macros.projects
                     else "プロジェクトは選択済みですが、次回選択時の候補を保存できませんでした。"
                     "設定ファイルと詳細を確認してから、プロジェクトを選び直してください。"
                     if request.snapshot.last_project_path != self.baseline.last_project_path

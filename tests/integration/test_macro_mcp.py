@@ -8,18 +8,24 @@ import pytest
 
 from gigas.game_io.input.models import InputState
 from gigas.macro._mxc import probe
+from gigas.macro.session import Invocation, MacroRequest, MacroSession
+from gigas.runtime.codex._notifications import item_activity
 from gigas.services._conversation_resources import ConversationResources
 from gigas.storage.records import GameIoRecordWriter
 from gigas.storage.settings import MacroSettings
+from tests.integration.test_conversation_control import notify_goal, until
+from tests.integration.test_conversation_execution import Conversation
 from tests.integration.test_game_io_mcp import client_for, initialize
 from tests.integration.test_game_sequences import call
-from tests.integration.test_input_service import Harness, press
+from tests.integration.test_input_service import Device, Harness, press
+from tests.integration.test_project_management import ProjectPeer
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
-def test_turn_release_during_pending_poll(tmp_path: "Path") -> None:
+@pytest.fixture
+def project(tmp_path: "Path") -> "Path":
     project = tmp_path / "project"
     project.mkdir()
     try:
@@ -28,6 +34,10 @@ def test_turn_release_during_pending_poll(tmp_path: "Path") -> None:
         if "ACL" in str(error):
             pytest.skip(str(error))
         raise
+    return project
+
+
+def test_turn_release_during_pending_poll(tmp_path: "Path", project: "Path") -> None:
     (project / "play.py").write_text(
         "def run(game):\n    print('start')\n    game.observe()\n    game.press('A', 60000)\n",
         encoding="utf-8",
@@ -128,3 +138,112 @@ def test_turn_release_during_pending_poll(tmp_path: "Path") -> None:
         assert sum(record["type"] == "observation.recorded" for record in events) == 6
 
     asyncio.run(scenario())
+
+
+def test_goal_turn_boundary_releases_macro_before_continuation(
+    tmp_path: "Path", project: "Path"
+) -> None:
+    (project / "hold.py").write_text(
+        "def run(game):\n    game.press('B', 60000)\n", encoding="utf-8"
+    )
+
+    async def scenario() -> None:
+        peer = ProjectPeer(project, count=0)
+        chat = Conversation(tmp_path, peer=peer)
+        device = Device()
+        await chat.connection.open()
+        await chat.inputs.connect(device)
+        try:
+            await chat.selection.new(peer.project.id, release=chat.resources.close)
+            chat.resources.set_macros(MacroSettings().with_permission(peer.project.id, project))
+            async with asyncio.timeout(10):
+                starting = asyncio.create_task(chat.execution.set_goal("続行"))
+                await until(lambda: peer.goal is not None)
+                notify_goal(chat, peer.goal)
+                assert await starting
+            chat.turn("turn/started")
+            server = chat.resources._mcp
+            assert server
+            async with client_for(server) as client:
+                await initialize(client, server.url)
+                started, _ = await call(client, server.url, "run_macro", path="hold.py")
+                assert started["status"] == "running"
+                await asyncio.wait_for(device.pressed.wait(), 8)
+                chat.turn("turn/completed")
+                refused, _ = await call(client, server.url, "run_macro", path="hold.py")
+                assert refused["code"] == "INPUT_DISABLED"
+                chat.turn("turn/started", "turn-2")
+                ended, _ = await call(
+                    client, server.url, "poll", dispatch_id=started["dispatch_id"], wait_s=4
+                )
+                assert ended["status"] == "interrupted"
+                assert ended["neutral"] == "sent"
+                assert device.calls == ["open", InputState(("B",)), InputState()]
+                assert (await call(client, server.url, "poll"))[0] == {"status": "idle"}
+                chat.turn("turn/completed", "turn-2")
+        finally:
+            await chat.close()
+            await chat.inputs.close()
+
+    asyncio.run(scenario())
+
+
+def test_new_request_recovers_after_failed_preparation(
+    project: "Path", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = project / "startup.py"
+    source.write_text(
+        "from pathlib import Path\nPath('ran').touch()\ndef run(game): return 7\n", encoding="utf-8"
+    )
+
+    def fail(_path: "Path") -> None:
+        message = "startup failed"
+        raise OSError(message)
+
+    async def scenario() -> None:
+        async def reject(_state: InputState) -> None:
+            pytest.fail("unexpected input")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("gigas.macro._process.Process", fail)
+            session = MacroSession(project)
+            failed = Invocation(session, MacroRequest(source.name))
+            await failed.drive(reject)
+            await failed.finish()
+            assert failed.reason == "startup_error"
+        try:
+            assert not (project / "ran").exists()
+            retry = Invocation(session, MacroRequest(source.name))
+            await retry.drive(reject)
+            await retry.finish()
+            assert retry.value == 7
+        finally:
+            await session.close()
+
+    asyncio.run(scenario())
+
+
+def test_macro_activity_retains_output_lines_and_traceback() -> None:
+    data = {
+        "kind": "macro",
+        "stdout": {"text": "one\ntwo", "truncated": True},
+        "stderr": {"text": "failure"},
+        "traceback": "trace\nline",
+    }
+    event = item_activity(
+        "turn",
+        "tool",
+        {
+            "type": "mcpToolCall",
+            "server": "gigas_test",
+            "tool": "run_macro",
+            "status": "failed",
+            "arguments": {},
+            "result": {"content": [{"type": "text", "text": json.dumps(data)}]},
+        },
+    )
+    assert event
+    assert "one\ntwo" in event.details
+    assert "failure" in event.details
+    assert "trace\nline" in event.details
+    assert "先頭を省略" in event.details

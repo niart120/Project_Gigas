@@ -55,7 +55,7 @@ class MacroSession:
     def __init__(self, project: "Path") -> None:
         """Start preparation in the background without loading project code."""
         self.project = project
-        self._next = asyncio.create_task(self._prepare())
+        self._next: asyncio.Task[Worker] | None = asyncio.create_task(self._prepare())
         self._closing = False
 
     async def _prepare(self) -> Worker:
@@ -69,11 +69,21 @@ class MacroSession:
 
     async def ready(self) -> Worker:
         """Wait for initial imports without transferring ownership to the caller."""
-        return await asyncio.shield(self._next)
+        if self._closing:
+            message = "マクロ実行環境を終了しています"
+            raise ProtocolError(message)
+        if self._next is None:
+            self._next = asyncio.create_task(self._prepare())
+        try:
+            return await asyncio.shield(self._next)
+        except Exception:
+            # A new request may prepare another restricted process. Never replay this request.
+            self._next = None
+            raise
 
     async def recycle(self, worker: Worker) -> None:
         """Reap the used child before allowing another one to start."""
-        if self._next.result() is not worker:
+        if self._next is None or self._next.result() is not worker:
             message = "マクロの実行元が一致しません"
             raise RuntimeError(message)
         await asyncio.to_thread(worker.close)
@@ -83,6 +93,8 @@ class MacroSession:
     async def close(self) -> None:
         """Close after input and recycle have drained, including incomplete preparation."""
         self._closing = True
+        if self._next is None:
+            return
         try:
             worker = await self._next
         except Exception:
@@ -119,6 +131,9 @@ class Invocation:
             self.error = str(error) or (
                 "実行期限に達しました" if deadline.expired() else "マクロの応答がありません"
             )
+        except OSError as error:
+            self.reason = "startup_error" if self.worker is None else "protocol_error"
+            self.error = str(error) or "マクロとの通信が切断されました"
         except (ProtocolError, ValueError, RecursionError) as error:
             self.reason = "protocol_error"
             self.error = str(error)

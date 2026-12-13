@@ -1,5 +1,6 @@
 """Build and smoke test GIGAS in a fresh environment outside the repository."""
 
+import argparse
 import hashlib
 import subprocess
 import sys
@@ -18,6 +19,8 @@ from importlib.resources import files
 from pathlib import Path
 
 import gigas
+from gigas.prompts.macro import ASSETS, SKILL_PATH, install_skill
+from gigas.macro._mxc import _library
 from PySide6.QtCore import qVersion
 
 installed = Path(sys.argv[1]).resolve()
@@ -29,7 +32,56 @@ assert Path(str(resource)).resolve().is_relative_to(installed), resource
 text = resource.read_text(encoding="utf-8")
 assert text.strip(), resource
 assert hashlib.sha256(text.encode("utf-8")).hexdigest() == sys.argv[2], resource
+home=installed.parent / "codex_home"
+install_skill(home)
+skill=home / SKILL_PATH
+assets=[skill.parent / name for name in ASSETS]
+before=[asset.read_bytes() for asset in assets]
+assert all(before)
+for asset in assets:
+    asset.write_bytes(b"old")
+other=home / "skills" / "unrelated"
+other.write_bytes(b"preserved")
+install_skill(home)
+assert [asset.read_bytes() for asset in assets] == before
+assert other.read_bytes() == b"preserved"
+_library()
 print(f"Installed from {origin} (Python {sys.version.split()[0]}, Qt {qVersion()})")
+"""
+
+MACRO_PROBE = r"""
+import asyncio
+from pathlib import Path
+from gigas.macro.session import Invocation, MacroRequest, MacroSession
+
+
+async def main():
+    project=Path.cwd() / 'project'
+    project.mkdir()
+    sent=[]
+    async def send(state):
+        sent.append(state.buttons)
+
+    session=MacroSession(project)
+    try:
+        path=project / 'play.py'
+        for fail in (False, True, False):
+            await session.ready()
+            path.write_text("def run(game):\n    game.press('B', 10)\n    " +
+                            ("raise ValueError('expected')" if fail else "return 42"))
+            invocation=Invocation(session, MacroRequest(path.name, timeout_s=10))
+            await invocation.drive(send)
+            await invocation.finish()
+            if fail:
+                assert invocation.reason=='exception' and 'expected' in invocation.error
+            else:
+                assert invocation.value==42, invocation.error
+        assert sent==[('B',),()]*3
+    finally:
+        await session.close()
+
+asyncio.run(main())
+print('Installed MXC worker: input, exception and recovery passed')
 """
 
 APP_PROBE = """
@@ -111,6 +163,26 @@ if __name__ == "__main__":
 
 def check_resources(sdist: Path, wheel: Path) -> str:
     """Check both archives and return the expected installed text digest."""
+    assets = (
+        "gigas/prompts/gigas-macro/SKILL.md",
+        "gigas/prompts/gigas-macro/references/api.md",
+        "gigas/prompts/gigas-macro/references/example.md",
+        "gigas/macro/mxc/mxc_ffi.dll",
+        "gigas/macro/mxc/LICENSE.md",
+        "gigas/macro/mxc/README.md",
+    )
+    with ZipFile(wheel) as binary, open_tar(sdist, "r:gz") as source:
+        for asset in assets:
+            original_bytes = (ROOT / "src" / asset).read_bytes()
+            stream = source.extractfile(f"{sdist.name.removesuffix('.tar.gz')}/src/{asset}")
+            if (
+                not original_bytes
+                or not stream
+                or stream.read() != original_bytes
+                or binary.read(asset) != original_bytes
+            ):
+                message = f"Missing or inconsistent package asset: {asset}"
+                raise ValueError(message)
     with ZipFile(wheel) as archive:
         wheel_text = archive.read(RESOURCE).decode("utf-8")
     with open_tar(sdist, "r:gz") as archive:
@@ -136,6 +208,11 @@ def run(command: list[str], cwd: Path, *, timeout: int = 180) -> None:
 
 def main() -> None:
     """Build once and check resources and startup from the installed wheel."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--macro", action="store_true", help="Exercise MXC on a supported Windows host"
+    )
+    options = parser.parse_args()
     with TemporaryDirectory(prefix="gigas-package-") as directory:
         work = Path(directory).resolve()
         if work.is_relative_to(ROOT):
@@ -153,6 +230,8 @@ def main() -> None:
         run(["uv", "pip", "install", "--python", python, "--link-mode", "copy", str(wheel)], work)
         run([python, "-I", "-c", RESOURCE_PROBE, str(venv), digest], work)
         print(f"Resource verified in {sdist.name} and {wheel.name}", flush=True)  # noqa: T201 -- CLI
+        if options.macro:
+            run([python, "-I", "-c", MACRO_PROBE], work, timeout=60)
         run([python, "-I", "-c", CAPTURE_PROBE], work, timeout=30)
         for entry in ("module", "script"):
             run(

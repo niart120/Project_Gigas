@@ -6,12 +6,13 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from pytestqt.qtbot import QtBot
 
+from gigas.app.settings_worker import SettingsIO
 from gigas.app.shell import ApplicationShell
 from gigas.runtime.codex.connection import CodexConnection, RuntimeEvent
 from gigas.runtime.codex.models import ConnectionOptions
 from gigas.services.application import ApplicationServiceThread
 from gigas.services.conversations import StoredConversationTarget
-from gigas.storage.settings import Settings, load_settings, save_settings
+from gigas.storage.settings import MacroSettings, Settings, load_settings, save_settings
 from tests.integration.peers.controlled_capture import ControlledCapture
 from tests.integration.test_project_gui import close, connect
 from tests.integration.test_project_management import ProjectPeer
@@ -35,7 +36,8 @@ def test_edit_updates_members_and_keeps_displayed_history_and_draft(
     qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "settings.toml"
-    save_settings(path, Settings())
+    monkeypatch.setattr("gigas.app.settings_worker.probe", lambda _path: b"")
+    save_settings(path, Settings(macros=MacroSettings((("project-1", tmp_path),))))
     root = tmp_path / "new"
     root.mkdir()
     peer = ProjectPeer(tmp_path)
@@ -67,11 +69,17 @@ def test_edit_updates_members_and_keeps_displayed_history_and_draft(
         qtbot.waitUntil(lambda: shell.projects.editor is not None)
         editor = shell.projects.editor
         assert editor is not None
+        assert editor.macros.isChecked()
         editor.name.setText("Renamed")
+        assert editor.macros.isChecked()
         monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(root))
         qtbot.mouseClick(editor.choose_button, Qt.MouseButton.LeftButton)
+        assert not editor.macros.isChecked()
+        assert not editor.macros.isEnabled()
         qtbot.mouseClick(editor.save_button, Qt.MouseButton.LeftButton)
         qtbot.waitUntil(lambda: not editor.isVisible())
+        qtbot.waitUntil(lambda: not shell.baseline.macros.projects)
+        assert not load_settings(path).macros.projects
         assert peer.project.name == "Renamed"
         assert all(member["cwd"] == str(root) for member in peer.members.values())
         assert panel.draft == "Keep this draft"
@@ -172,7 +180,24 @@ def test_macro_consent_is_saved_before_submission(
         assert reopened
         assert reopened.macros.isChecked()
         reopened.macros.click()
-        reopened.save_button.click()
+        with monkeypatch.context() as patch:
+
+            def fail_save(*_args: object) -> None:
+                message = "settings write failed"
+                raise OSError(message)
+
+            patch.setattr(shell._worker, "_io", SettingsIO(save=fail_save))
+            reopened.save_button.click()
+            qtbot.waitUntil(lambda: bool(shell.error))
+            assert panel.composer.macro_status.text() == "マクロ ON"
+            assert load_settings(path).macros.allows("project-1", root)
+        group.edit_action.trigger()
+        qtbot.waitUntil(lambda: shell.projects.editor is not reopened)
+        retry = shell.projects.editor
+        assert retry
+        assert retry.macros.isChecked()
+        retry.macros.click()
+        retry.save_button.click()
         qtbot.waitUntil(lambda: not shell.baseline.macros.projects)
         assert not load_settings(path).macros.projects
         assert panel.composer.macro_status.text() == "マクロ OFF"

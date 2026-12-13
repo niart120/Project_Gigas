@@ -8,7 +8,7 @@ import cv2
 
 def run(game, *, x, y, template, threshold=0.98):
     ref = cv2.imread(template)
-    if ref is None or ref.std() < 1:
+    if ref is None or ref.std(axis=(0, 1)).max() < 1:
         return "invalid template"
     h, w = ref.shape[:2]
     image = game.observe().bgr
