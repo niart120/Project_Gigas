@@ -3,6 +3,7 @@
 import asyncio
 import json
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 
@@ -37,10 +38,13 @@ def project(tmp_path: "Path") -> "Path":
     return project
 
 
-@pytest.mark.parametrize("failure", ["probe", "install_skill"])
+@pytest.mark.parametrize("failure", ["probe", "install_skill", "missing_environment"])
 def test_unavailable_macro_keeps_normal_tools_and_retries_on_reconnect(
-    tmp_path: "Path", project: "Path", monkeypatch: pytest.MonkeyPatch, failure: str
+    tmp_path: "Path", monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+
     def unavailable(_folder: "Path") -> bytes:
         raise OSError
 
@@ -51,7 +55,10 @@ def test_unavailable_macro_keeps_normal_tools_and_retries_on_reconnect(
         resources.set_macros(MacroSettings().with_permission("p", project))
         try:
             with monkeypatch.context() as patch:
-                patch.setattr(f"gigas.services._conversation_resources.{failure}", unavailable)
+                if failure == "missing_environment":
+                    patch.delenv("SystemDrive", raising=False)
+                else:
+                    patch.setattr(f"gigas.services._conversation_resources.{failure}", unavailable)
                 await resources.prepare_macro_skill()
                 config = await resources.prepare_existing(
                     project, game.service.start, project_id="p"
@@ -67,6 +74,11 @@ def test_unavailable_macro_keeps_normal_tools_and_retries_on_reconnect(
                     assert len(images) == 1
             await resources.close()
             await resources.prepare_macro_skill()
+            monkeypatch.setattr("gigas.services._conversation_resources.probe", lambda _: b"")
+            monkeypatch.setattr(
+                "gigas.services._conversation_resources.MacroSession",
+                Mock(return_value=Mock(spec=MacroSession)),
+            )
             config = await resources.prepare_existing(project, game.service.start, project_id="p")
             assert config.macros
         finally:

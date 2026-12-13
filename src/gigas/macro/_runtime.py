@@ -31,6 +31,14 @@ def require_supported(report: object) -> None:
         raise OSError(message)
 
 
+def _required_env(name: str) -> str:
+    value = os.environ.get(name)
+    if not value:
+        message = f"マクロの実行に必要な環境変数 {name} が設定されていません"
+        raise OSError(message)
+    return value
+
+
 def policy(project: Path) -> bytes:
     base = Path(sys.base_prefix).resolve()
     sdk = Path(__file__).resolve().parent
@@ -39,7 +47,7 @@ def policy(project: Path) -> bytes:
         base,
         Path(sys.prefix).resolve(),
         sdk,
-        (Path(os.environ["LOCALAPPDATA"]) / "GIGAS").resolve(),
+        (Path(_required_env("LOCALAPPDATA")) / "GIGAS").resolve(),
     ]
     if (
         not project.is_absolute()
@@ -47,7 +55,7 @@ def policy(project: Path) -> bytes:
         or project.drive.startswith("\\\\")
         or project.resolve(strict=True) != project
         or not project.is_dir()
-        or Path(os.environ["USERPROFILE"]).resolve().is_relative_to(project)
+        or Path(_required_env("USERPROFILE")).resolve().is_relative_to(project)
         or any(root.is_relative_to(project) or project.is_relative_to(root) for root in protected)
     ):
         message = "独立したローカルのプロジェクトフォルダーが必要です"
@@ -82,7 +90,7 @@ def policy(project: Path) -> bytes:
         )
 
     argv = [str(base / "python.exe"), "-ISBu", str(sdk / "_worker.py"), str(libs)]
-    env = [f"{key}={os.environ[key]}" for key in ("SystemRoot", "WINDIR", "SystemDrive")]
+    env = [f"{key}={_required_env(key)}" for key in ("SystemRoot", "WINDIR", "SystemDrive")]
     env.append(f"LOCALAPPDATA={project}")
     return json.dumps(
         {
