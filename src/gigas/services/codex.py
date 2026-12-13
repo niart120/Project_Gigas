@@ -67,6 +67,7 @@ if TYPE_CHECKING:
         ManagementOperation,
         ManagementValue,
     )
+    from gigas.storage.settings import MacroSettings
 
 __all__ = [
     "AnswerOutcome",
@@ -207,11 +208,15 @@ class CodexService:
         status = await asyncio.to_thread(directory_status, project.root)
         return ProjectFolderStatus(project, status)
 
-    def update_project(self, expected: "ProjectInfo", *, name: str, root: "Path") -> None:
+    def update_project(
+        self, expected: "ProjectInfo", *, name: str, root: "Path", refresh_tools: bool = False
+    ) -> None:
         """Save an edit and reconcile member workspaces through public metadata."""
         self._submit_management(
             "project_update",
-            lambda c: self._update_project(c, expected, name=name, root=root),
+            lambda c: self._update_project(
+                c, expected, name=name, root=root, refresh_tools=refresh_tools
+            ),
             project_id=expected.id,
         )
 
@@ -236,8 +241,20 @@ class CodexService:
         )
 
     async def _update_project(
-        self, connection: CodexConnection, expected: "ProjectInfo", *, name: str, root: "Path"
+        self,
+        connection: CodexConnection,
+        expected: "ProjectInfo",
+        *,
+        name: str,
+        root: "Path",
+        refresh_tools: bool = False,
     ) -> "ManagementValue":
+        if (
+            refresh_tools
+            and self._selection.target.project_id == expected.id
+            and root == expected.root
+        ):
+            await self._release_selection(connection)
         result = await self._project_manager(connection).update(expected, name=name, root=root)
         if not result.pending:
             self._selection.refresh_project(expected.id, result.project.root)
@@ -408,6 +425,10 @@ class CodexService:
                 _finish_io(self._change_project(path, generation=generation, create=False))
             )
         )
+
+    def set_macros(self, settings: "MacroSettings") -> None:
+        """Apply project permission and resolution after saving settings."""
+        self._resources.set_macros(settings)
 
     def set_observation_resolution(self, resolution: "ObservationResolution") -> None:
         """Apply a size to later observations on the owning loop without reconnecting.

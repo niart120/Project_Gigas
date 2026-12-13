@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
 from gigas.game_io.observation import ObservationError
+from gigas.macro.session import Invocation
 from gigas.services.input import OperationResult
 from gigas.storage.input_events import OperationFinished, OperationStarted
 
@@ -12,7 +13,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from gigas.game_io.input.models import InputStep
-    from gigas.game_io.observation import Observation
+    from gigas.game_io.observation import Observation, ObservationResolution
+    from gigas.macro.session import MacroRequest, MacroSession
+    from gigas.services.input import InputService
     from gigas.services.observation import ObservationService
     from gigas.services.recording import RecordingService
 
@@ -77,6 +80,7 @@ class Run:
     sequence: "tuple[InputStep, ...]"
     identifier: str
     input_task: asyncio.Task[OperationResult]
+    macro: Invocation | None = None
     completed: int = 0
     samples: list[Sample] = field(default_factory=list)
 
@@ -210,6 +214,14 @@ class ToolOutcome:
     image: "Observation | None" = None
     samples: tuple[Sample, ...] = ()
     error: bool = False
+    pending: dict[str, object] = field(default_factory=dict)
+
+    def deliver(self) -> "ToolOutcome":
+        if not self.pending:
+            return self
+        result = ToolOutcome(self.metadata | self.pending, self.image, self.samples, self.error)
+        self.pending.clear()
+        return result
 
 
 class GameOperations:
@@ -222,8 +234,14 @@ class GameOperations:
         recording: "RecordingService",
         *,
         dispatch_allowed: "Callable[[], bool] | None" = None,
+        macros: "MacroSession|None" = None,
+        inputs: "InputService|None" = None,
+        macro_resolution: "ObservationResolution|None" = None,
     ) -> None:
         self.dispatch_allowed = dispatch_allowed
+        self.macros = macros
+        self.inputs = inputs
+        self.macro_resolution = macro_resolution
         self.start = start
         self.observations = observations
         self.recording = recording
@@ -261,6 +279,68 @@ class GameOperations:
         self.finishing = asyncio.create_task(self._dispatched(run))
         return ToolOutcome({"dispatch_id": run.identifier})
 
+    async def run_macro(self, request: "MacroRequest", wait_s: float) -> ToolOutcome:
+        if (
+            self.macros is None
+            or self.inputs is None
+            or self.dispatch_allowed is None
+            or not self.dispatch_allowed()
+        ):
+            return ToolOutcome({"code": "INPUT_DISABLED"}, error=True)
+        if self.active is not None:
+            return ToolOutcome({"code": "BUSY"}, error=True)
+        macro = Invocation(
+            self.macros,
+            request,
+            latest=self.observations.latest,
+            resolution=self.macro_resolution or self.observations.resolution,
+        )
+        accepted = self.inputs.start_macro(macro.drive)
+        if isinstance(accepted, OperationResult):
+            return ToolOutcome(asdict(accepted), error=True)
+        run = Run((), *accepted, macro=macro)
+        self.active = run
+        self.finishing = asyncio.create_task(self._dispatched(run))
+        return await self.query(run.identifier, cancel=False, wait_s=wait_s)
+
+    async def _macro_result(self, run: Run, macro: Invocation) -> ToolOutcome:
+        try:
+            result = await asyncio.shield(run.input_task)
+        except asyncio.CancelledError:
+            if not run.input_task.cancelled():
+                raise
+            result = OperationResult("INTERRUPTED", interrupted=True)
+        try:
+            await macro.finish()
+        except Exception as error:  # noqa: BLE001 -- retain release result on cleanup failure.
+            macro.reason = "cleanup_error"
+            macro.error = str(error)
+        image = await _try_observe(self.observations)
+        failed = result.code not in {"OK", "INTERRUPTED"} or macro.reason not in {
+            "completed",
+            "interrupted",
+        }
+        metadata = asdict(result)
+        metadata.pop("operation_id")
+        metadata.update(
+            dispatch_id=run.identifier,
+            kind="macro",
+            path=macro.request.path,
+            reason=macro.reason,
+            value=macro.value,
+            observations=macro.observations,
+            observation_failures=macro.observation_failures,
+            status="failed" if failed else result.status,
+        )
+        if result.code == "OK" and failed:
+            metadata["code"] = "MACRO_" + macro.reason.upper()
+        if macro.error:
+            metadata["traceback" if macro.reason == "exception" else "error"] = macro.error
+        if isinstance(image, ObservationError):
+            metadata["observation_error"] = {"code": image.code, "message": str(image)}
+            image = None
+        return ToolOutcome(metadata, image, error=failed, pending=macro.output())
+
     async def _result(
         self, run: Run, *, interval: int | None = None, dispatched: bool = False
     ) -> ToolOutcome:
@@ -286,7 +366,11 @@ class GameOperations:
 
     async def _dispatched(self, run: Run) -> ToolOutcome:
         try:
-            self.last = await self._result(run, dispatched=True)
+            self.last = (
+                await self._macro_result(run, run.macro)
+                if run.macro
+                else await self._result(run, dispatched=True)
+            )
             return self.last
         finally:
             self.active = None
@@ -297,28 +381,56 @@ class GameOperations:
             if not task.done() and not task.cancelling():
                 task.cancel()
 
-    async def query(self, identifier: str, *, cancel: bool) -> ToolOutcome:
+    async def query(
+        self, identifier: str | None, *, cancel: bool, wait_s: float = 0
+    ) -> ToolOutcome:
         run = self.active
+        if identifier is None:
+            if cancel or wait_s != 0:
+                return ToolOutcome({"code": "INVALID_ARGUMENT"}, error=True)
+            if (
+                run is None
+                or run.input_task.done()
+                or (self.dispatch_allowed and not self.dispatch_allowed())
+            ):
+                return ToolOutcome({"status": "idle"})
+            current: dict[str, object] = {
+                "status": "running",
+                "dispatch_id": run.identifier,
+                "kind": "macro" if run.macro else "sequence",
+            }
+            if run.macro:
+                current["path"] = run.macro.request.path
+            return ToolOutcome(current)
         if run is None or run.identifier != identifier:
             if self.last and self.last.metadata["dispatch_id"] == identifier:
-                return self.last
+                return self.last.deliver()
             return ToolOutcome({"code": "UNKNOWN_DISPATCH", "dispatch_id": identifier}, error=True)
+        finishing = self.finishing
+        if finishing is None:
+            message = "非同期操作の終了処理が見つかりません"
+            raise RuntimeError(message)
         if cancel:
             self.stop_dispatch()
-        if cancel or run.input_task.done():
-            finishing = self.finishing
-            if finishing is None:
-                message = "非同期操作の終了処理が見つかりません"
-                raise RuntimeError(message)
-            return await asyncio.shield(finishing)
-        metadata: dict[str, object] = {
-            "dispatch_id": identifier,
-            "status": "running",
-            "completed_steps": run.completed,
-            "total_steps": len(run.sequence),
-            "step": run.step,
-        }
+        elif wait_s:
+            await asyncio.wait({finishing}, timeout=wait_s)
+        if cancel or finishing.done() or (run.input_task.done() and not run.macro):
+            return (await asyncio.shield(finishing)).deliver()
+        metadata: dict[str, object] = {"dispatch_id": identifier, "status": "running"}
         image = await _try_observe(self.observations)
+        if run.macro:
+            if finishing.done():
+                return finishing.result().deliver()
+            metadata.update(
+                kind="macro",
+                path=run.macro.request.path,
+                observations=run.macro.observations,
+                **run.macro.output(),
+            )
+        else:
+            metadata.update(
+                completed_steps=run.completed, total_steps=len(run.sequence), step=run.step
+            )
         if isinstance(image, ObservationError):
             metadata["observation_error"] = {"code": image.code, "message": str(image)}
             return ToolOutcome(metadata)

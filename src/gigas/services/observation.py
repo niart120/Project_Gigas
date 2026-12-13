@@ -52,6 +52,11 @@ class ObservationService:
         self._on_save_error = on_save_error
         self._worker: asyncio.Task[Observation] | None = None
 
+    def latest(self) -> "Frame|None":
+        """Return a valid snapshot without encoding, saving or waiting for another frame."""
+        snapshot = self._reader.snapshot()
+        return snapshot.frame if snapshot.phase == "streaming" else None
+
     async def observe(self) -> "Observation":
         """Encode the latest streaming frame without waiting for persistence.
 
@@ -70,14 +75,14 @@ class ObservationService:
             message = "観測画像の符号化中です"
             logger.warning(message, extra={"event": "observation.rejected", "code": "BUSY"})
             raise ObservationError("BUSY", message)
-        snapshot = self._reader.snapshot()
-        if snapshot.phase != "streaming" or snapshot.frame is None:
+        frame = self.latest()
+        if frame is None:
             message = "観測できる映像がありません"
             logger.warning(
                 message, extra={"event": "observation.rejected", "code": "DEVICE_UNAVAILABLE"}
             )
             raise ObservationError("DEVICE_UNAVAILABLE", message)
-        self._worker = asyncio.create_task(self._encode(snapshot.frame, self.resolution))
+        self._worker = asyncio.create_task(self._encode(frame, self.resolution))
         self._worker.add_done_callback(_retrieve_exception)
         return await asyncio.shield(self._worker)
 

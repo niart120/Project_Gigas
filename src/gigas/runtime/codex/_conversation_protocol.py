@@ -114,6 +114,25 @@ def _thread_params(
     instructions = read_play_instructions()
     if not instructions.strip():
         raise CodexConnectionError("共通指示が空")
+    if configuration.macro_skill is not None:
+        path = str(configuration.macro_skill)
+        skills = _object(server_config).get("config")
+        existing = skills.get("skills") if isinstance(skills, dict) else None
+        entries = existing.get("config") if isinstance(existing, dict) else None
+        kept: list[JsonValue] = []
+        if isinstance(entries, list):
+            kept.extend(
+                item for item in entries if not isinstance(item, dict) or item.get("path") != path
+            )
+        kept.append({"path": path, "enabled": configuration.macros})
+        config["skills.config"] = kept
+    if configuration.macros:
+        instructions += (
+            "\n\n## Pythonマクロ\n"
+            "繰り返し、画面判定による分岐、精密な操作にはPythonマクロを検討する。"
+            "作成・修正時は `gigas-macro` スキルを参照し、作業フォルダーに保存して "
+            "`run_macro` で実行する。\n"
+        )
     cwd = str(configuration.cwd)
     return {
         "cwd": cwd,

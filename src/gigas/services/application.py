@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from gigas.runtime.codex.models import ConnectionOptions
     from gigas.services.conversations import ConversationTarget, HistoryCursor
     from gigas.services.input import InputDevice
+    from gigas.storage.settings import MacroSettings
 
 __all__ = [
     "AnswerResult",
@@ -304,9 +305,15 @@ class ApplicationServiceThread(QThread):
         """Check a folder asynchronously without loading a project's conversation list."""
         self._enqueue(lambda: self.codex.probe_project_folder(project))
 
-    def update_project(self, expected: "ProjectInfo", *, name: str, root: "Path") -> None:
+    def update_project(
+        self, expected: "ProjectInfo", *, name: str, root: "Path", refresh_tools: bool = False
+    ) -> None:
         """Queue one project edit using the metadata shown when its dialog opened."""
-        self._enqueue(lambda: self.codex.update_project(expected, name=name, root=root))
+        self._enqueue(
+            lambda: self.codex.update_project(
+                expected, name=name, root=root, refresh_tools=refresh_tools
+            )
+        )
 
     def delete_project(self, expected: "ProjectInfo") -> None:
         """Queue a confirmed registration deletion; files and conversations remain."""
@@ -371,6 +378,10 @@ class ApplicationServiceThread(QThread):
             path: Existing workspace directory for a new conversation.
         """
         self._enqueue(lambda: self.codex.open_project(path))
+
+    def set_macros(self, settings: "MacroSettings") -> None:
+        """Apply project permission and resolution after saving settings."""
+        self._enqueue(lambda: self.codex.set_macros(settings))
 
     def set_observation_resolution(self, resolution: "ObservationResolution") -> None:
         """Apply a size to later observations on the owning loop without reconnecting.

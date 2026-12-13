@@ -60,7 +60,12 @@ def test_http_dispatch_poll_cancel_and_retention(game: Harness) -> None:
 
                 first = await dispatch(kind="press", buttons=["RIGHT"], duration_ms=60000)
                 await game.device.pressed.wait()
-                progress, images = await call(client, server.url, "poll", dispatch_id=first)
+                identified, images = await call(client, server.url, "poll")
+                assert identified == {"status": "running", "kind": "sequence", "dispatch_id": first}
+                assert not images
+                progress, images = await call(
+                    client, server.url, "poll", dispatch_id=first, wait_s=0.01
+                )
                 assert (progress["step"], progress["completed_steps"], progress["total_steps"]) == (
                     1,
                     0,

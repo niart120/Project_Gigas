@@ -13,12 +13,14 @@ import uvicorn
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import CallToolResult, ImageContent, TextContent, ToolAnnotations
-from pydantic import StrictInt
+from pydantic import StrictBool, StrictFloat, StrictInt
 
 from gigas.diagnostics import redactor
 from gigas.game_io.input.config import PROTOCOLS
 from gigas.game_io.input.models import InvalidSequenceError, parse_sequence
 from gigas.game_io.observation import ObservationError
+from gigas.macro._runtime import ocr_available
+from gigas.macro.session import MacroRequest
 from gigas.services.input import OperationResult
 
 if TYPE_CHECKING:
@@ -69,11 +71,13 @@ class GameIoMcpServer:
         act: ActCall,
         *,
         operations: "Callable[[], GameOperations | None] | None" = None,
+        macros: bool = False,
     ) -> None:
         """Prepare a connection-specific name and token without opening a listener."""
         self._observe_call = observe
         self._act_call = act
         self._operations = operations
+        self._macros = macros
         self._name = f"gigas_{uuid4().hex}"
         self._authorization = f"Bearer {secrets.token_urlsafe(32)}"
         redactor.register(self._authorization.removeprefix("Bearer "))
@@ -165,6 +169,27 @@ class GameIoMcpServer:
                     annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False),
                 )(self._poll)
                 mcp.tool(name="cancel", structured_output=False)(self._cancel)
+                if self._macros:
+                    mcp.tool(
+                        name="run_macro",
+                        structured_output=False,
+                        description=(
+                            "Run a project-relative Python .py file asynchronously. Read the "
+                            "gigas-macro skill before writing or editing. "
+                            "Calls entrypoint(game, **args) once. Input is exclusive until "
+                            "release. "
+                            "Stops on turn end, cancel(dispatch_id), or timeout_s (positive "
+                            "seconds, default 300). "
+                            "wait_s (0..30) only waits for the reply. Use poll(dispatch_id, "
+                            "wait_s) for progress or poll() if the start reply was lost. "
+                            "debug=true records every input change. NumPy and OpenCV available. "
+                            + (
+                                "RapidOCR with ONNX Runtime installed."
+                                if ocr_available()
+                                else "OCR not installed."
+                            )
+                        ),
+                    )(self._run_macro)
             app = mcp.streamable_http_app(
                 json_response=True,
                 stateless_http=True,
@@ -279,15 +304,41 @@ class GameIoMcpServer:
         ops = self._operations() if self._operations else None
         return _tool_result(ops.dispatch(steps)) if ops else _unavailable()
 
-    async def _poll(self, dispatch_id: str) -> CallToolResult:
-        """Get current progress and screen, or the retained final result."""
+    async def _run_macro(
+        self,
+        path: str,
+        entrypoint: str = "run",
+        args: dict[str, object] | None = None,
+        timeout_s: StrictFloat = 300,
+        wait_s: StrictFloat = 0,
+        debug: StrictBool = False,
+    ) -> CallToolResult:
+        ops = self._operations() if self._macros and self._operations else None
+        if ops is None:
+            return _unavailable()
+        if not 0 <= wait_s <= 30:
+            return _error_result({"code": "INVALID_ARGUMENT", "message": "wait_s: 0..30"})
+        try:
+            request = MacroRequest(path, entrypoint, args or {}, timeout_s, debug)
+        except ValueError as error:
+            return _error_result({"code": "INVALID_ARGUMENT", "message": str(error)})
+        outcome = await ops.run_macro(request, wait_s)
+        return await asyncio.to_thread(_tool_result, outcome)
+
+    async def _poll(
+        self, dispatch_id: str | None = None, wait_s: StrictFloat = 0
+    ) -> CallToolResult:
+        """Wait up to 30 s for progress or results. Omit ID to identify active input."""
         ops = self._operations() if self._operations else None
         if ops is None:
             return _unavailable()
-        return await asyncio.to_thread(_tool_result, await ops.query(dispatch_id, cancel=False))
+        if not 0 <= wait_s <= 30:
+            return _error_result({"code": "INVALID_ARGUMENT", "message": "wait_s: 0..30"})
+        outcome = await ops.query(dispatch_id, cancel=False, wait_s=wait_s)
+        return await asyncio.to_thread(_tool_result, outcome)
 
     async def _cancel(self, dispatch_id: str) -> CallToolResult:
-        """Stop this dispatched sequence and return its release outcome and latest screen."""
+        """Stop this dispatched operation and return its release outcome and latest screen."""
         ops = self._operations() if self._operations else None
         if ops is None:
             return _unavailable()
