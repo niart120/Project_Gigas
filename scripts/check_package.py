@@ -51,8 +51,14 @@ print(f"Installed from {origin} (Python {sys.version.split()[0]}, Qt {qVersion()
 
 MACRO_PROBE = r"""
 import asyncio
+import shutil
+from datetime import UTC, datetime
 from pathlib import Path
+import cv2
+import numpy as np
+from gigas.game_io.capture.models import Frame
 from gigas.macro.session import Invocation, MacroRequest, MacroSession
+from gigas.prompts.macro import SKILL_PATH
 
 
 async def main():
@@ -77,11 +83,34 @@ async def main():
             else:
                 assert invocation.value==42, invocation.error
         assert sent==[('B',),()]*3
+
+        examples = (Path.cwd() / 'codex_home' / SKILL_PATH).parent / 'examples'
+        shutil.copytree(examples, project / 'macros')
+        pixels = np.zeros((24, 32, 3), dtype=np.uint8)
+        pixels[12:16, 16:20] = [20, 60, 90]
+        frame = Frame(pixels.tobytes(), 32, 24, 1, 1, datetime.now(UTC), 0)
+        assert cv2.imwrite(str(project / 'prompt.png'), pixels[12:20, 16:24])
+
+        async def example(name, **args):
+            request = MacroRequest('macros/' + name + '.py', args=args, timeout_s=10)
+            call = Invocation(session, request, latest=lambda: frame)
+            await call.drive(send)
+            await call.finish()
+            assert call.reason == 'completed', call.error
+            return call.value
+
+        sent.clear()
+        info = await example('inspect_frame')
+        assert info == {'width': 32, 'height': 24, 'center_bgr': [20, 60, 90]}
+        assert await example('press_if_match', template='prompt.png', x=0, y=0) == 'no_match'
+        assert not sent
+        assert await example('press_if_match', template='prompt.png', x=16, y=12) == 'pressed'
+        assert sent == [('A',), ()]
     finally:
         await session.close()
 
 asyncio.run(main())
-print('Installed MXC worker: input, exception and recovery passed')
+print('Installed MXC worker: input, exception, recovery and skill examples passed')
 """
 
 APP_PROBE = """
@@ -166,7 +195,9 @@ def check_resources(sdist: Path, wheel: Path) -> str:
     assets = (
         "gigas/prompts/gigas-macro/SKILL.md",
         "gigas/prompts/gigas-macro/references/api.md",
-        "gigas/prompts/gigas-macro/references/example.md",
+        "gigas/prompts/gigas-macro/references/runtime.md",
+        "gigas/prompts/gigas-macro/examples/inspect_frame.py",
+        "gigas/prompts/gigas-macro/examples/press_if_match.py",
         "gigas/macro/mxc/mxc_ffi.dll",
         "gigas/macro/mxc/LICENSE.md",
         "gigas/macro/mxc/README.md",

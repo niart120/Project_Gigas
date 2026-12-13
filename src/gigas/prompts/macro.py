@@ -8,7 +8,13 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 SKILL_PATH = "skills/gigas-macro/SKILL.md"
-ASSETS = ("references/api.md", "references/example.md", "SKILL.md")
+ASSETS = (
+    "references/api.md",
+    "references/runtime.md",
+    "examples/inspect_frame.py",
+    "examples/press_if_match.py",
+    "SKILL.md",
+)
 
 
 def install_skill(home: "Path") -> None:
