@@ -114,6 +114,43 @@ def test_invalid_state_preserves_scope_and_exception_unwinds() -> None:
     ]
 
 
+def test_stop_then_deadline_during_write_releases_after_delivery() -> None:
+    async def scenario() -> None:
+        writing, release = asyncio.Event(), asyncio.Event()
+        deadline = asyncio.timeout(None)
+
+        class DelayedDevice(Device):
+            async def send(self, state: InputState) -> None:
+                """Complete the press only after both cancellations have arrived."""
+                if state.buttons:
+                    writing.set()
+                    await release.wait()
+                await super().send(state)
+
+        async def drive(send: "StateSender") -> None:
+            async with deadline:
+                await send(InputState(("A",)))
+
+        service, device = InputService(), DelayedDevice()
+        await service.connect(device)
+        admission = service.start_macro(drive)
+        assert isinstance(admission, tuple)
+        task = admission[1]
+        await writing.wait()
+        service.stop_finite()
+        deadline.reschedule(asyncio.get_running_loop().time())
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        release.set()
+        result = await task
+        assert result.code == "INTERRUPTED"
+        assert result.neutral == "sent"
+        assert device.calls == ["open", InputState(("A",)), InputState()]
+        await service.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("failure", ["none", "neutral", "send"])
 def test_stop_macro_releases_before_reuse(failure: str) -> None:
     async def scenario() -> None:

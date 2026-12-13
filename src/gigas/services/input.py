@@ -726,14 +726,16 @@ class InputService:
 
 
 async def _settle_io(operation: "Coroutine[object, object, None]") -> bool:
-    # Keep the transport result separate from cancellation of the operation.
+    # Stop and the macro deadline may both cancel us during the same write.
     task = asyncio.create_task(operation)
-    try:
-        await asyncio.shield(task)
-    except asyncio.CancelledError:
-        await asyncio.shield(task)
-        return True
-    return False
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+    task.result()
+    return cancelled
 
 
 def _require_released(result: OperationResult) -> None:
