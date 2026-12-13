@@ -11,6 +11,7 @@ from tests.integration.peers.conversation_gui import ConversationGui, conversati
 
 def _save_execution(session: ConversationGui, *, enabled: bool) -> None:
     shell = session.shell
+    session.qtbot.waitUntil(shell.window.settings_action.isEnabled)
     shell.window.settings_action.trigger()
     dialog = shell.dialog
     assert dialog is not None
