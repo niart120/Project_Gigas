@@ -24,7 +24,10 @@ def acl(path):
     dacl = sec.GetNamedSecurityInfo(
         str(path), sec.SE_FILE_OBJECT, sec.DACL_SECURITY_INFORMATION
     ).GetSecurityDescriptorDacl()
-    return [sec.ConvertSidToStringSid(dacl.GetAce(i)[2]) for i in range(dacl.GetAceCount())]
+    return [
+        (dacl.GetAce(i)[:2], sec.ConvertSidToStringSid(dacl.GetAce(i)[2]))
+        for i in range(dacl.GetAceCount())
+    ]
 
 
 async def check(root):
@@ -43,13 +46,21 @@ async def check(root):
     script.write_text("""import helper
 from pathlib import Path
 def play(game, *, n):
-    for outside in ['hard','junction/canary','../other/canary']:
+    import subprocess,sys
+    try:
+        subprocess.run([sys.executable, "-ISB", "-c","pass"],check=True)
+    except OSError as exc:
+        assert exc.winerror==1816
+    else:
+        raise AssertionError
+    for outside in ['junction/canary','../other/canary']:
         try:
             Path(outside).read_bytes()
         except PermissionError:
             continue
         raise AssertionError(outside)
     print("hello")
+    print("separate",file=sys.stderr)
     Path('state').write_bytes(b'persist')
     try:
         game.press(touch=(1,2),duration_ms=2)
@@ -125,6 +136,7 @@ def play(game, *, n):
                 InputState(),
             ]
             assert output["stdout"]["text"].strip() == "hello"
+            assert output["stderr"]["text"].strip() == "separate"
             assert not invocation.output()["stdout"]["text"]
             assert invocation.value == 44
         if mode == "flood":
@@ -139,6 +151,7 @@ def play(game, *, n):
 
     try:
         await session.ready()
+        assert original == {p: acl(p) for p in original}
         print("cold seconds", time.perf_counter() - start)
         for path in [helper, script]:
             stamp = path.stat().st_mtime_ns
@@ -197,7 +210,7 @@ def play(game, *, n):
         await service.close()
         await session.close()
     assert original == {p: acl(p) for p in original}
-    assert not any(value.startswith("S-1-15-2-") for value in acl(project / "state"))
+    assert not any(value.startswith("S-1-15-2-") for _, value in acl(project / "state"))
 
 
 if __name__ == "__main__":

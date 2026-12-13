@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 from gigas.game_io.input.models import InvalidSequenceError, parse_state
 from gigas.macro._process import ProtocolError, Worker
-from gigas.macro._runtime import Runtime
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -56,13 +55,11 @@ class MacroSession:
     def __init__(self, project: "Path") -> None:
         """Start preparation in the background without loading project code."""
         self.project = project
-        self._runtime = asyncio.create_task(asyncio.to_thread(Runtime.create, project))
         self._next = asyncio.create_task(self._prepare())
         self._closing = False
 
     async def _prepare(self) -> Worker:
-        runtime = await self._runtime
-        worker = await asyncio.to_thread(Worker, runtime)
+        worker = await asyncio.to_thread(Worker, self.project)
         try:
             await worker.ready()
         except BaseException:
@@ -92,9 +89,6 @@ class MacroSession:
             logger.exception("Macro preparation failed")
         else:
             await asyncio.to_thread(worker.close)
-        finally:
-            if not self._runtime.cancelled() and self._runtime.exception() is None:
-                await asyncio.to_thread(self._runtime.result().resources.close)
 
 
 @dataclass(slots=True)
