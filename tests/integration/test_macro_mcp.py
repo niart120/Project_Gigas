@@ -119,10 +119,16 @@ def test_turn_release_during_pending_poll(tmp_path: "Path", project: "Path") -> 
             await game.close()
             game.writer.close()
 
+        directory = project / "records/thread"
         events = [
-            json.loads(line)
-            for line in (project / "records/thread/events.jsonl").read_bytes().splitlines()
+            json.loads(line) for line in (directory / "events.jsonl").read_bytes().splitlines()
         ]
+        frames = {
+            event["payload"]["observation_id"]: directory / event["payload"]["image_path"]
+            for event in events
+            if event["type"] == "observation.recorded"
+        }
+        assert len(frames) == 6
         for index, dispatch_id in enumerate(ids):
             records = [
                 record for record in events if record["payload"].get("dispatch_id") == dispatch_id
@@ -134,8 +140,12 @@ def test_turn_release_during_pending_poll(tmp_path: "Path", project: "Path") -> 
             ]
             assert records[-1]["payload"]["neutral"] == "sent"
             assert records[-1]["payload"]["value"] == 42
-        assert records
-        assert sum(record["type"] == "observation.recorded" for record in events) == 6
+            assert frames[records[-1]["payload"]["observation_id"]].is_file()
+            if index == 1:
+                assert [event["payload"]["state"]["buttons"] for event in records[1:-1]] == [
+                    ["B"],
+                    [],
+                ]
 
     asyncio.run(scenario())
 
