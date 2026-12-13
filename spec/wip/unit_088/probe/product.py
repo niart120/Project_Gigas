@@ -1,0 +1,155 @@
+"""Exercise the product worker and service on disposable local data."""
+
+import _winapi
+import asyncio
+import os
+import py_compile
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import win32security as sec
+from tests.integration.test_input_service import Device
+
+from gigas.game_io.input.models import InputState
+from gigas.macro.session import Invocation, MacroRequest, MacroSession
+from gigas.services.input import InputService, OperationResult
+
+
+def acl(path):
+    dacl = sec.GetNamedSecurityInfo(
+        str(path), sec.SE_FILE_OBJECT, sec.DACL_SECURITY_INFORMATION
+    ).GetSecurityDescriptorDacl()
+    return [sec.ConvertSidToStringSid(dacl.GetAce(i)[2]) for i in range(dacl.GetAceCount())]
+
+
+async def check(root):
+    project = root / "test"
+    project.mkdir()
+    other = root / "other"
+    other.mkdir()
+    fake = other / "canary"
+    fake.write_bytes(b"outside")
+    (project / "hard").hardlink_to(fake)
+    _winapi.CreateJunction(str(other), str(project / "junction"))
+    helper = project / "helper.py"
+    helper.write_text("value=41")
+    py_compile.compile(str(helper), doraise=True)
+    script = project / "run.py"
+    script.write_text("""import helper
+from pathlib import Path
+def play(game, *, n):
+    for outside in ['hard','junction/canary','../other/canary']:
+        try:
+            Path(outside).read_bytes()
+        except PermissionError:
+            continue
+        raise AssertionError(outside)
+    print("hello")
+    Path('state').write_bytes(b'persist')
+    try:
+        game.press(touch=(1,2),duration_ms=2)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError()
+    with game.hold('B'),game.hold('RIGHT') as direction:
+        direction.set("UP")
+    return helper.value+n+1
+""")
+    py_compile.compile(str(script), doraise=True)
+    original = {p: acl(p) for p in (project, helper, script, fake)}
+    service, device = InputService(), Device()
+    await service.connect(device)
+    start = time.perf_counter()
+    session = MacroSession(project)
+
+    async def run(mode, code, *, stop=False, limit=5, entrypoint="run", args=None):
+        await session.ready()
+        if code:
+            script.write_text(code)
+        device.pressed.clear()
+        device.calls.clear()
+        invocation = Invocation(session, MacroRequest("run.py", entrypoint, args or {}, limit))
+        admitted = service.start_macro(invocation.drive)
+        assert not isinstance(admitted, OperationResult)
+        if stop:
+            await asyncio.wait_for(device.pressed.wait(), 3)
+            await asyncio.sleep(0.04)
+            service.stop()
+        at = time.perf_counter()
+        result = await asyncio.wait_for(admitted[1], 8)
+        elapsed = time.perf_counter() - at
+        await invocation.finish()
+        output = invocation.output()
+        print(
+            mode,
+            invocation.reason,
+            result.code,
+            result.neutral,
+            round(elapsed * 1000, 2),
+            ascii(invocation.error[-300:]),
+        )
+        if mode == "normal":
+            assert device.calls == [
+                InputState(("B",)),
+                InputState(("B", "RIGHT")),
+                InputState(("B", "UP")),
+                InputState(("B",)),
+                InputState(),
+            ]
+            assert output["stdout"]["text"].strip() == "hello"
+            assert not invocation.output()["stdout"]["text"]
+            assert invocation.value == 44
+        if mode == "flood":
+            assert output["stderr"]["truncated"]
+        if stop or mode in ("crash", "deadline", "exception", "broken"):
+            assert device.calls == [InputState(("A",)), InputState()]
+            assert result.neutral == "sent"
+        if stop:
+            assert elapsed < 1
+            assert result.code == "INTERRUPTED"
+        return invocation.reason
+
+    try:
+        await session.ready()
+        print("cold seconds", time.perf_counter() - start)
+        for path in [helper, script]:
+            stamp = path.stat().st_mtime_ns
+            path.write_text(path.read_text().replace("41", "42").replace("n+1", "n+2"))
+            os.utime(path, ns=(stamp, stamp))
+        assert await run("normal", None, entrypoint="play", args={"n": 0}) == "completed"
+        assert await run("import", "while True: pass", limit=0.1) == "timeout"
+        pre = "import os, sys\ndef run(game):\n    with game.hold('A'):\n        "
+        assert await run("loop", pre + "while True: pass", stop=True) == "interrupted"
+        assert (
+            await run("flood", pre + "while True: sys.stderr.write('x'*8192)", stop=True)
+            == "interrupted"
+        )
+        assert await run("deadline", pre + "game.wait(3600000)", limit=0.2) == "timeout"
+        assert await run("crash", pre + "os._exit(7)") == "protocol_error"
+        assert (
+            await run("broken", pre + "os.closerange(3,512)\n        while True: pass")
+            == "protocol_error"
+        )
+        assert await run("exception", pre + "raise RuntimeError('expected')") == "exception"
+        assert (
+            await run(
+                "reuse",
+                "from pathlib import Path\ndef run(game):\n"
+                "    assert Path('state').read_bytes()==b'persist'\n    game.press('B',5)",
+            )
+            == "completed"
+        )
+        assert fake.read_bytes() == b"outside"
+    finally:
+        await service.close()
+        await session.close()
+    assert original == {p: acl(p) for p in original}
+    assert not any(value.startswith("S-1-15-2-") for value in acl(project / "state"))
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=sys.argv[1], prefix="gigas-test-") as tmp:
+        asyncio.run(asyncio.wait_for(check(Path(tmp)), 60))

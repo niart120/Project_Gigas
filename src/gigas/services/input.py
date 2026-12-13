@@ -641,9 +641,9 @@ class InputService:
                 result = replace(result, phase="input", input_sent="unknown", neutral="unconfirmed")
             try:
                 cancelled = await transmit(state)
-            except Exception:
+            except Exception as error:
                 transport_failed = True
-                raise
+                raise InputServiceError("DEVICE_UNAVAILABLE", str(error)) from error
             held = state
             result = (
                 replace(result, neutral="sent")

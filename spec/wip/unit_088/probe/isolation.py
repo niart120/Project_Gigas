@@ -119,6 +119,8 @@ def allow_fixture(path, sid):
         sd = sec.GetKernelObjectSecurity(h, sec.DACL_SECURITY_INFORMATION)
         acl = sd.GetSecurityDescriptorDacl()
         mask = nt.FILE_GENERIC_READ | nt.FILE_GENERIC_WRITE | nt.DELETE | nt.FILE_DELETE_CHILD
+        if folder:
+            mask |= nt.FILE_TRAVERSE
         acl.AddAccessAllowedAceEx(sec.ACL_REVISION, 3 if folder else 0, mask, sec.SID(sid))
         sd.SetSecurityDescriptorDacl(True, acl, False)
         sec.SetKernelObjectSecurity(h, sec.DACL_SECURITY_INFORMATION, sd)
