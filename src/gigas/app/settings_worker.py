@@ -2,11 +2,12 @@
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, Slot
 
+from gigas.macro._mxc import probe
 from gigas.storage.settings import Settings, SettingsError, load_settings, save_settings
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ class OperationResult:
 
     settings: Settings | None = None
     error: str = ""
+    unavailable: str = ""
 
 
 class SettingsWorker(QObject):
@@ -54,6 +56,7 @@ class SettingsWorker(QObject):
         self._path = path
         self._io = io
         self._owner_thread = self.thread()
+        self._saved = Settings()
 
     @Slot()
     def retire(self) -> None:
@@ -71,10 +74,23 @@ class SettingsWorker(QObject):
     def perform(self, operation: str, snapshot: object) -> None:
         """Execute one request and emit exactly one success or failure result."""
         fields = {"operation": operation, "path": str(self._path)}
+        unavailable = []
         try:
             if operation == "load":
                 values = self._io.load(self._path)
+                for pid, folder in values.macros.projects:
+                    try:
+                        probe(folder)
+                    except (OSError, ValueError) as error:
+                        unavailable.append(f"{folder}: {error}")
+                        values = replace(values, macros=values.macros.with_permission(pid, None))
             elif operation == "save" and isinstance(snapshot, Settings):
+                for pid, folder in snapshot.macros.projects:
+                    if not self._saved.macros.allows(pid, folder):
+                        try:
+                            probe(folder)
+                        except (OSError, ValueError) as error:
+                            raise SettingsError(str(error)) from error
                 self._io.save(self._path, snapshot)
                 values = snapshot
             else:
@@ -95,4 +111,7 @@ class SettingsWorker(QObject):
             logger.info(
                 "Settings operation completed", extra={**fields, "event": "settings.completed"}
             )
-            self.completed.emit(OperationResult(settings=values))
+            self._saved = values
+            self.completed.emit(
+                OperationResult(settings=values, unavailable="\n".join(unavailable))
+            )

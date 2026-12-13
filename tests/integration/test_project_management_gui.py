@@ -11,7 +11,7 @@ from gigas.runtime.codex.connection import CodexConnection, RuntimeEvent
 from gigas.runtime.codex.models import ConnectionOptions
 from gigas.services.application import ApplicationServiceThread
 from gigas.services.conversations import StoredConversationTarget
-from gigas.storage.settings import Settings, save_settings
+from gigas.storage.settings import Settings, load_settings, save_settings
 from tests.integration.peers.controlled_capture import ControlledCapture
 from tests.integration.test_project_gui import close, connect
 from tests.integration.test_project_management import ProjectPeer
@@ -118,5 +118,63 @@ def test_delete_confirmation_ignores_unsaved_edit_and_keeps_new_draft(
         assert shell.service.selected_target.project_id is None
         assert shell.window.connection.draft == "Unsaved message"
         assert not any(method in {"thread/resume", "project/update"} for method, _ in peer.calls)
+    finally:
+        close(qtbot, shell)
+
+
+def test_macro_consent_is_saved_before_submission(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("gigas.app.settings_worker.probe", lambda _path: b"")
+    path = tmp_path / "settings.toml"
+    save_settings(path, Settings())
+    root = tmp_path / "workspace"
+    root.mkdir()
+    peer = ProjectPeer(root, count=0)
+    shell = managed_shell(path, peer)
+    shell.start()
+    try:
+        qtbot.waitUntil(lambda: shell.ready)
+        connect(qtbot, shell)
+        qtbot.waitUntil(lambda: "project-1" in shell.window.sidebar._groups)
+        shell.conversations.new_conversation("project-1")
+        qtbot.waitUntil(
+            lambda: (
+                shell.service.selected_target.project_id == "project-1"
+                and shell.conversations.can_switch
+            )
+        )
+        group = shell.window.sidebar._groups["project-1"]
+        panel = shell.window.connection
+        group.edit_action.trigger()
+        qtbot.waitUntil(lambda: shell.projects.editor is not None)
+        editor = shell.projects.editor
+        assert editor
+        assert not editor.macros.isChecked()
+        editor.macros.click()
+        assert editor.consent
+        assert not editor.save_button.isEnabled()
+        editor.consent.reject()
+        assert not editor.macros.isChecked()
+        editor.macros.click()
+        assert editor.consent
+        editor.consent.button(QMessageBox.StandardButton.Yes).click()
+        assert editor.macros.isChecked()
+        assert not load_settings(path).macros.projects
+        editor.save_button.click()
+        qtbot.waitUntil(lambda: shell.baseline.macros.allows("project-1", root))
+        assert load_settings(path).macros.allows("project-1", root)
+        assert panel.composer.macro_status.text() == "マクロ ON"
+        qtbot.waitUntil(lambda: shell.conversations.can_switch)
+        group.edit_action.trigger()
+        qtbot.waitUntil(lambda: shell.projects.editor is not editor)
+        reopened = shell.projects.editor
+        assert reopened
+        assert reopened.macros.isChecked()
+        reopened.macros.click()
+        reopened.save_button.click()
+        qtbot.waitUntil(lambda: not shell.baseline.macros.projects)
+        assert not load_settings(path).macros.projects
+        assert panel.composer.macro_status.text() == "マクロ OFF"
     finally:
         close(qtbot, shell)

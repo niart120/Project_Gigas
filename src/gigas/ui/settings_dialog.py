@@ -122,6 +122,8 @@ class SettingsDialog(QDialog):
         self.capture_resolution.currentIndexChanged.connect(self.changed)
         capture_form.addRow("取得解像度", self.capture_resolution)
         self.observation_resolution = QComboBox(self)
+        self.macro_resolution = QComboBox(self)
+        self.macro_resolution.addItem("MCP観測と同じ", "mcp")
         for label, key in (
             ("オリジナル", "original"),
             ("Full HD", "full_hd"),
@@ -130,9 +132,12 @@ class SettingsDialog(QDialog):
             ("640×360", "640x360"),  # noqa: RUF001 -- image dimensions
         ):
             self.observation_resolution.addItem(label, key)
+            self.macro_resolution.addItem(label, key)
         self.observation_resolution.setCurrentIndex(self.observation_resolution.findData("full_hd"))
         self.observation_resolution.currentIndexChanged.connect(self.changed)
         capture_form.addRow("観測解像度", self.observation_resolution)
+        self.macro_resolution.currentIndexChanged.connect(self.changed)
+        capture_form.addRow("マクロ解像度", self.macro_resolution)
         controller_form = self._group(io_form, "コントローラー")
         self.serial_port = QComboBox(self)
         self.serial_port.addItem("未接続", "")
@@ -354,6 +359,12 @@ class SettingsDialog(QDialog):
             window_size_preset=str(self.window_size_preset.currentData()),
             capture_resolution=str(self.capture_resolution.currentData()),
             preview_letterbox=bool(self.preview_mode.currentData()),
+            macros=replace(
+                self._snapshot.macros,
+                resolution=None
+                if self.macro_resolution.currentIndex() == 0
+                else self.macro_resolution.currentData(),
+            ),
             observation_resolution=self.observation_resolution.currentData(),
             show_reasoning=self.show_reasoning.isChecked(),
             web_search_enabled=self.web_search_enabled.isChecked(),
@@ -392,6 +403,9 @@ class SettingsDialog(QDialog):
             self.approvals_reviewer.setCurrentIndex(
                 self.approvals_reviewer.findData(values.approvals_reviewer)
             )
+            self.macro_resolution.setCurrentIndex(
+                self.macro_resolution.findData(values.macros.resolution or "mcp")
+            )
             self.observation_resolution.setCurrentIndex(
                 self.observation_resolution.findData(values.observation_resolution)
             )
@@ -414,6 +428,7 @@ class SettingsDialog(QDialog):
             self.preview_fps,
             self.window_size_preset,
             self.observation_resolution,
+            self.macro_resolution,
             self.preview_mode,
             self.show_reasoning,
             self.web_search_enabled,

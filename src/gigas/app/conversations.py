@@ -17,6 +17,7 @@ from gigas.services.conversations import (
     NewConversationTarget,
     StoredConversationTarget,
 )
+from gigas.storage.settings import MacroSettings
 from gigas.ui.confirmation import draft_confirmation
 from gigas.ui.conversation_sidebar import thread_title
 from gigas.ui.notifications import Notice
@@ -56,6 +57,7 @@ class ConversationController(QObject):
         self.confirmation: QMessageBox | None = None
         self._available = True
         self._project_pending = False
+        self.macros = MacroSettings()
         self._target = service.selected_target
         self._projects: dict[str, ProjectInfo] = {}
         self._threads: dict[str, ThreadInfo] = {}
@@ -399,6 +401,11 @@ class ConversationController(QObject):
             else:
                 self._list_threads(target.project_id)
 
+    def set_macros(self, settings: MacroSettings) -> None:
+        """Show the saved permission for the displayed workspace."""
+        self.macros = settings
+        self._update_heading()
+
     def _update_heading(self) -> None:
         target = self._target
         title = "新しい会話"
@@ -408,6 +415,8 @@ class ConversationController(QObject):
             thread = self._threads.get(target.thread_id)
             title = thread_title(thread) if thread is not None else "名前のない会話"
             root = target.cwd
+        enabled = root is not None and self.macros.allows(target.project_id, root)
+        self.panel.composer.macro_status.setText("マクロ ON" if enabled else "マクロ OFF")
         self.panel.update_target_heading(self._project_name(target.project_id), title)
         self.window.setWindowTitle(f"GIGAS · {root}" if root is not None else "GIGAS")
 
