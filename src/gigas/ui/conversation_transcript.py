@@ -67,6 +67,7 @@ def _activity_label(activity: "ActivityEvent") -> tuple[str, str]:
             "observe": "画面取得",
             "act_and_observe": "入力・画面取得",
             "dispatch": "操作開始",
+            "run_macro": "マクロ開始",
             "poll": "操作状況",
             "cancel": "操作中止",
         }

@@ -7,12 +7,12 @@ from typing import TYPE_CHECKING, Protocol
 from gigas.game_io.observation import ObservationError
 from gigas.macro.session import Invocation
 from gigas.services.input import OperationResult
-from gigas.storage.input_events import OperationFinished, OperationStarted
+from gigas.storage.input_events import MacroEvent, OperationFinished, OperationStarted
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from gigas.game_io.input.models import InputStep
+    from gigas.game_io.input.models import InputState, InputStep
     from gigas.game_io.observation import Observation, ObservationResolution
     from gigas.macro.session import MacroRequest, MacroSession
     from gigas.services.input import InputService
@@ -295,10 +295,19 @@ class GameOperations:
             latest=self.observations.latest,
             resolution=self.macro_resolution or self.observations.resolution,
         )
-        accepted = self.inputs.start_macro(macro.drive)
+
+        def trace(state: "InputState", sent: bool) -> None:
+            run.completed += 1
+            if request.debug:
+                self.recording.submit_input(
+                    MacroEvent(run.identifier, "input", {"state": asdict(state), "sent": sent})
+                )
+
+        accepted = self.inputs.start_macro(macro.drive, trace)
         if isinstance(accepted, OperationResult):
             return ToolOutcome(asdict(accepted), error=True)
         run = Run((), *accepted, macro=macro)
+        self.recording.submit_input(MacroEvent(run.identifier, "started", asdict(request)))
         self.active = run
         self.finishing = asyncio.create_task(self._dispatched(run))
         return await self.query(run.identifier, cancel=False, wait_s=wait_s)
@@ -310,6 +319,9 @@ class GameOperations:
             if not run.input_task.cancelled():
                 raise
             result = OperationResult("INTERRUPTED", interrupted=True)
+        elapsed_ms = round((asyncio.get_running_loop().time() - macro.started) * 1000)
+        if result.code not in {"OK", "INTERRUPTED"} and macro.reason == "interrupted":
+            macro.reason = "input_error" if result.code == "DEVICE_UNAVAILABLE" else "runtime_error"
         try:
             await macro.finish()
         except Exception as error:  # noqa: BLE001 -- retain release result on cleanup failure.
@@ -327,6 +339,8 @@ class GameOperations:
             kind="macro",
             path=macro.request.path,
             reason=macro.reason,
+            elapsed_ms=elapsed_ms,
+            inputs=run.completed,
             value=macro.value,
             observations=macro.observations,
             observation_failures=macro.observation_failures,
@@ -339,6 +353,16 @@ class GameOperations:
         if isinstance(image, ObservationError):
             metadata["observation_error"] = {"code": image.code, "message": str(image)}
             image = None
+        self.recording.submit_input(
+            MacroEvent(
+                run.identifier,
+                "finished",
+                {
+                    **metadata,
+                    "observation_id": image.observation_id if image else None,
+                },
+            )
+        )
         return ToolOutcome(metadata, image, error=failed, pending=macro.output())
 
     async def _result(
@@ -421,8 +445,20 @@ class GameOperations:
         if run.macro:
             if finishing.done():
                 return finishing.result().deliver()
+            if not isinstance(image, ObservationError):
+                self.recording.submit_input(
+                    MacroEvent(
+                        identifier,
+                        "observation",
+                        {
+                            "observation_id": image.observation_id,
+                            "captured_at": image.captured_at.isoformat(),
+                        },
+                    )
+                )
             metadata.update(
                 kind="macro",
+                inputs=run.completed,
                 path=run.macro.request.path,
                 observations=run.macro.observations,
                 **run.macro.output(),

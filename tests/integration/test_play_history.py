@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 def test_history_groups_samples_and_legacy_final_image(tmp_path: Path, qtbot: "QtBot") -> None:
     observations = tmp_path / "observations"
     observations.mkdir()
-    first = "20260101T120000-000Z"
+    first = "20260101T120000-000"
     final = "20260101T120001-000Z"
     for identifier, color in [(first, "#246cd0"), (final, "#118844")]:
         image = QImage(640, 360, QImage.Format.Format_RGB32)

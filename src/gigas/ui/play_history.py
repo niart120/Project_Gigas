@@ -2,12 +2,21 @@
 
 import json
 import re
+from contextlib import suppress
 from datetime import datetime
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QDialog, QLabel, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import (
+    QDialog,
+    QHeaderView,
+    QLabel,
+    QSplitter,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -30,7 +39,9 @@ class PlayHistory(QDialog):
         self._original = QPixmap()
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["操作・撮影時点", "状態"])
-        self.tree.setColumnWidth(0, 230)
+        self.tree.setColumnWidth(0, 210)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.preview = QLabel()
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setMinimumSize(120, 90)
@@ -38,7 +49,7 @@ class PlayHistory(QDialog):
         splitter.addWidget(self.tree)
         splitter.addWidget(self.preview)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([330, 548])
+        splitter.setSizes([510, 368])
         layout = QVBoxLayout(self)
         layout.addWidget(splitter)
         self.tree.currentItemChanged.connect(self._select)
@@ -78,11 +89,14 @@ class PlayHistory(QDialog):
             self.preview.setText(f"操作記録を読み込めません。{error}")
 
     def _entry(self, kind: object, payload: object, timestamp: str) -> None:
-        if kind not in ("input.operation_started", "input.operation_finished") or not isinstance(
-            payload, dict
-        ):
+        if not isinstance(payload, dict):
             return
-        identifier = payload.get("operation_id")
+        macro = kind in ("macro.started", "macro.input", "macro.observation", "macro.finished")
+        if not macro and kind not in ("input.operation_started", "input.operation_finished"):
+            return
+        if macro:
+            timestamp = str(payload.get("at", timestamp))
+        identifier = payload.get("dispatch_id" if macro else "operation_id")
         if not isinstance(identifier, str):
             return
         row = self._rows.get(identifier)
@@ -96,6 +110,9 @@ class PlayHistory(QDialog):
             row.setToolTip(0, identifier)
             self.tree.addTopLevelItem(row)
             self._rows[identifier] = row
+        if macro:
+            self._macro_entry(row, kind, payload, timestamp)
+            return
         if kind == "input.operation_started":
             steps = payload.get("sequence")
             if isinstance(steps, list):
@@ -120,10 +137,54 @@ class PlayHistory(QDialog):
         if payload.get("observation_id"):
             self._frame(row, "最終画像", payload["observation_id"])
 
+    def _macro_entry(
+        self, row: QTreeWidgetItem, kind: object, payload: dict, timestamp: str
+    ) -> None:
+        if kind == "macro.started":
+            row.setText(1, "マクロ · 終了記録なし")
+            QTreeWidgetItem(row, [str(payload.get("path")), str(payload.get("entrypoint"))])
+        elif kind == "macro.input":
+            state = payload.get("state")
+            if not isinstance(state, dict):
+                return
+            buttons = state.get("buttons")
+            parts = list(map(str, buttons)) if isinstance(buttons, list) else []
+            for key, label in (("left_stick", "左"), ("right_stick", "右"), ("touch", "タッチ")):
+                if state.get(key) is not None and (key == "touch" or state[key] != [0, 0]):
+                    parts.append(label + str(state[key]))
+            with suppress(ValueError):
+                timestamp = (
+                    datetime.fromisoformat(timestamp)
+                    .astimezone()
+                    .time()
+                    .isoformat(timespec="milliseconds")
+                )
+            action = " + ".join(parts) or "中立"
+            sent = "送出" if payload.get("sent") else "未確認"
+            QTreeWidgetItem(row, [timestamp, f"{action} · {sent}"])
+        elif kind == "macro.observation":
+            self._frame(row, "途中画像", payload.get("observation_id"), payload.get("captured_at"))
+        else:
+            status = {"completed": "完了", "failed": "失敗", "interrupted": "中止"}.get(
+                str(payload.get("status")), "不明"
+            )
+            row.setText(
+                1,
+                f"マクロ{status} · {payload.get('elapsed_ms')} ms"
+                f" · 入力 {payload.get('inputs')} · 観測 {payload.get('observations')}",
+            )
+            QTreeWidgetItem(row, ["終了理由", str(payload.get("reason"))])
+            neutral = {"not_needed": "不要", "sent": "送出", "unconfirmed": "未確認"}.get(
+                str(payload.get("neutral")), "不明"
+            )
+            QTreeWidgetItem(row, ["入力解除", neutral])
+            if payload.get("observation_id"):
+                self._frame(row, "最終画像", payload["observation_id"])
+
     @staticmethod
     def _frame(row: QTreeWidgetItem, label: str, image: object, captured_at: object = None) -> None:
         child = QTreeWidgetItem(row, [label, "" if image else "未取得"])
-        if isinstance(image, str) and re.fullmatch(r"[0-9]{8}T[0-9]{6}-[0-9]{3}Z", image):
+        if isinstance(image, str) and re.fullmatch(r"[0-9]{8}T[0-9]{6}-[0-9]{3}Z?", image):
             child.setData(0, Qt.ItemDataRole.UserRole, image)
             child.setToolTip(0, str(captured_at or image))
 

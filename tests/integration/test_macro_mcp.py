@@ -1,6 +1,7 @@
 """Real ProcessContainer through the conversation's HTTP endpoint."""
 
 import asyncio
+import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -88,9 +89,42 @@ def test_turn_release_during_pending_poll(tmp_path: "Path") -> None:
                 assert not old.get("stdout", {}).get("text")
                 assert (await call(client, url, "poll"))[0]["dispatch_id"] == second["dispatch_id"]
                 await call(client, url, "cancel", dispatch_id=second["dispatch_id"])
+                (project / "play.py").write_text(
+                    "def run(game):\n    game.observe()\n    game.press('B', 15)\n    return 42\n",
+                    encoding="utf-8",
+                )
+                ids = []
+                for debug in (False, True, False):
+                    result, images = await call(
+                        client, url, "run_macro", path="play.py", debug=debug, wait_s=10
+                    )
+                    assert result["status"] == "completed", result
+                    assert result["value"] == 42
+                    assert result["inputs"] == 2
+                    assert result["observations"] == 1
+                    assert len(images) == 1
+                    ids.append(result["dispatch_id"])
         finally:
             await resources.close()
             await game.close()
             game.writer.close()
+
+        events = [
+            json.loads(line)
+            for line in (project / "records/thread/events.jsonl").read_bytes().splitlines()
+        ]
+        for index, dispatch_id in enumerate(ids):
+            records = [
+                record for record in events if record["payload"].get("dispatch_id") == dispatch_id
+            ]
+            assert [record["type"] for record in records] == [
+                "macro.started",
+                *(["macro.input"] * 2 if index == 1 else []),
+                "macro.finished",
+            ]
+            assert records[-1]["payload"]["neutral"] == "sent"
+            assert records[-1]["payload"]["value"] == 42
+        assert records
+        assert sum(record["type"] == "observation.recorded" for record in events) == 6
 
     asyncio.run(scenario())

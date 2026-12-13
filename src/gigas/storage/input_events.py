@@ -1,6 +1,7 @@
 """Typed operation records without run ownership or input permissions."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -47,11 +48,27 @@ class OperationFinished:
     samples: tuple[dict[str, object], ...] = ()
 
 
-type InputEvent = OperationStarted | OperationFinished
+@dataclass(frozen=True, slots=True)
+class MacroEvent:
+    """One dispatch fact timed on the service loop before queued disk I/O."""
+
+    operation_id: str
+    kind: Literal["started", "input", "observation", "finished"]
+    data: dict[str, object]
+    at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+type InputEvent = OperationStarted | OperationFinished | MacroEvent
 
 
 def input_record(event: InputEvent) -> tuple[str, dict[str, object]]:
     """Return detached JSON data for an accepted operation or its result."""
+    if isinstance(event, MacroEvent):
+        return "macro." + event.kind, {
+            **event.data,
+            "dispatch_id": event.operation_id,
+            "at": event.at.isoformat(),
+        }
     payload: dict[str, object] = {"operation_id": event.operation_id}
     if isinstance(event, OperationStarted):
         kind = "input.operation_started"
