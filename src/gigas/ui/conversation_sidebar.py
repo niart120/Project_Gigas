@@ -66,9 +66,6 @@ class ConversationHeading(QWidget):
         self.auto_scroll = QCheckBox("自動スクロール", self)
         self.auto_scroll.setChecked(True)
         row.addWidget(self.auto_scroll)
-        self.play_history = QPushButton("プレイ履歴", self)
-        self.play_history.hide()
-        row.addWidget(self.play_history)
         layout.addWidget(self.project)
         layout.addLayout(row)
 

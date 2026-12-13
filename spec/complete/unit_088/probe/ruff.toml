@@ -1,0 +1,5 @@
+# One-off Windows feasibility probe, following unit_082/prototype.
+extend = "../../../../pyproject.toml"
+
+[lint]
+extend-ignore = ["ANN", "D", "S101", "T201"]

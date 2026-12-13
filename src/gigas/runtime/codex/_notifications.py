@@ -104,6 +104,24 @@ def _plan(turn_id: str, params: "JsonObject") -> PlanEvent | None:
     return PlanEvent(turn_id, tuple(steps), explanation if isinstance(explanation, str) else "")
 
 
+def _macro_details(text: str) -> str:
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        return text
+    if not isinstance(data, dict) or data.get("kind") != "macro":
+        return text
+    details = []
+    for key, label in (("stdout", "標準出力"), ("stderr", "標準エラー")):
+        stream = data.pop(key, None)
+        if isinstance(stream, dict) and (stream.get("text") or stream.get("truncated")):
+            suffix = " · 先頭を省略" if stream.get("truncated") else ""
+            details.append(label + suffix + "\n" + str(stream.get("text", "")))
+    if error := data.pop("traceback", None):
+        details.append(str(error))
+    return "\n\n".join([json.dumps(data, ensure_ascii=False, indent=2), *details])
+
+
 def _mcp_text(text: str) -> str:
     # The pinned runtime may wrap the whole MCP result in one textual envelope.
     try:
@@ -213,7 +231,8 @@ def item_activity(
                 if isinstance(block, dict) and block.get("type") == "text":
                     text = block.get("text")
                     if isinstance(text, str):
-                        details.append(_mcp_text(text))
+                        body = _mcp_text(text)
+                        details.append(_macro_details(body) if title.startswith("gigas_") else body)
         error = item.get("error")
         if isinstance(error, dict) and isinstance(message := error.get("message"), str):
             details.append(message)

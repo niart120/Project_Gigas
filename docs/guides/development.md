@@ -19,6 +19,8 @@ uv run gigas
 | `uv run python scripts/check_package.py` | wheel・ソース配布物の構成とインストール後の利用 |
 | `git diff --check` | 差分の空白エラー |
 
+MXCに対応するWindows x64環境では `uv run python scripts/check_package.py --macro` でインストール後の子プロセス起動、入力、例外終了と再実行も検査できます。実機への入力はありません。既存ACLを変更せずに実行できるかは[起動設定](../design/interfaces/macros.md)で確認します。
+
 変更に関係する検査を選びます。文書だけの変更では内容と参照先を確認し、製品テストの成功を説明の正確さの根拠にしません。
 
 GUIを表示せず試験する場合は、PowerShellで`$env:QT_QPA_PLATFORM = "offscreen"`を設定します。実画面や実機の挙動は別に確認します。Codex・ゲーム機器を使う確認は[実接続の確認手順](verification.md)を参照してください。

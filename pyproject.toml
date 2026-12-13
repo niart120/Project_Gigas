@@ -36,6 +36,12 @@ dependencies = [
 [project.scripts]
 gigas = "gigas.app:main"
 
+[project.optional-dependencies]
+ocr = [
+    "onnxruntime==1.32.0",
+    "rapidocr==3.10.1",
+]
+
 [dependency-groups]
 dev = [
     "build>=1.3.0",

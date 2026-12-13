@@ -23,7 +23,7 @@ Projectのフォルダー変更は登録rootと所属チャットのcwdを公開
 
 ## アプリ設定
 
-設定はUTF-8のTOMLで保存し、`capture`、`observation`、`controller.serial`、`agent`、`gui`、`project`の各テーブルを使う。ファイルがなければ既定値で開始する。既存ファイルの構文や値が不正な場合はエラーを返す。
+設定はUTF-8のTOMLで保存し、`capture`、`observation`、`macro`、`controller.serial`、`agent`、`gui`、`project`の各テーブルを使う。ファイルがなければ既定値で開始する。既存ファイルの構文や値が不正な場合はエラーを返す。
 
 保存時は既存TOMLを読み、対象項目を更新して同じフォルダーの一時ファイルへ書き込んでから置き換える。未知の項目やコメントは保持する。設定の保存と、機器・画面への適用は別の結果として扱う。項目と既定値は[設定ガイド](../../guides/settings.md)に記載する。
 
@@ -54,7 +54,13 @@ Projectのフォルダー変更は登録rootと所属チャットのcwdを公開
 | `codex.token_usage_updated` | App Serverが報告したスレッド累計と通知の`turn_id` |
 | `input.operation_started` | 受け付けた操作列と`operation_id` |
 | `input.operation_finished` | 同じ`operation_id`に対する入力結果。観測できた場合は`observation_id`を含む |
+| `macro.started` | `dispatch_id`、相対パス、関数、引数、実行期限、デバッグ指定 |
+| `macro.input` | デバッグ時のみ。同じIDに対する合成後の全入力状態と送出成否。中立への復帰も含む |
+| `macro.observation` | 実行中に開始・照会応答用に取得した画像のIDと取得時刻 |
+| `macro.finished` | 終了理由、戻り値、解除結果、送出試行数、内部観測数・失敗数、所要時間、最終画像のID |
 | `observation.recorded` | `observation_id`、画像の相対パス、取得時刻、元画像と出力画像の寸法 |
+
+マクロの各イベントは `dispatch_id` で対応付ける。`at` は親がイベントを生成したUTC時刻、`recorded_at` は記録処理の時刻。実行内部の `game.observe()` は画像を保存しない。必要な画像の保存はマクロが行う。
 
 画像はMCPへ返したPNGと同じバイト列を保存する。観測IDは観測ごとに作られるため、元フレームが同じでもIDは異なる。`captured_at`はPC側のフレーム取得時刻であり、書込時刻と区別する。
 

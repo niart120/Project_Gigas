@@ -169,7 +169,24 @@ def _step(value: object) -> InputStep:
     duration = _integer(value.get("duration_ms"), "duration_ms")
     if kind == "wait":
         return InputStep("wait", duration)
-    state = InputState(
+    return InputStep(
+        "press",
+        duration,
+        parse_state({k: v for k, v in value.items() if k not in {"kind", "duration_ms"}}),
+    )
+
+
+def parse_state(value: object) -> InputState:
+    """Decode a complete state including neutral, before checking the device."""
+    if not isinstance(value, dict) or value.keys() - {
+        "buttons",
+        "left_stick",
+        "right_stick",
+        "touch",
+    }:
+        message = "入力状態の形式が不正です"
+        raise InvalidSequenceError(message)
+    return InputState(
         buttons=_buttons(value.get("buttons", [])),
         left_stick=(
             _coordinates(value["left_stick"], "left_stick") if "left_stick" in value else (0, 0)
@@ -179,7 +196,6 @@ def _step(value: object) -> InputStep:
         ),
         touch=(_coordinates(value["touch"], "touch") if value.get("touch") is not None else None),
     )
-    return InputStep("press", duration, state)
 
 
 def parse_sequence(value: object) -> tuple[InputStep, ...]:

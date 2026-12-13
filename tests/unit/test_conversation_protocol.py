@@ -337,3 +337,22 @@ def test_goal_snapshot_does_not_guess_invalid_server_values(override: "JsonObjec
                 **override,
             }
         )
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_thread_skill_override_preserves_other_entries(tmp_path: "Path", *, enabled: bool) -> None:
+    path = tmp_path / "SKILL.md"
+    configuration = ThreadConfiguration(tmp_path, {}, macro_skill=path, macros=enabled)
+    other: JsonObject = {"path": "another", "enabled": False}
+    previous: JsonObject = {"path": str(path), "enabled": not enabled}
+    server: JsonObject = {"config": {"skills": {"config": [other, previous]}}}
+    params = protocol.thread_resume_params(
+        "id",
+        configuration,
+        ModelSelection((), "model", "high"),
+        server,
+        settings=ExecutionSettings(False, False, "user"),
+    )
+    config = params["config"]
+    assert isinstance(config, dict)
+    assert config["skills.config"] == [other, {"path": str(path), "enabled": enabled}]

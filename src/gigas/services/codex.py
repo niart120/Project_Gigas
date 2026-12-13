@@ -67,6 +67,7 @@ if TYPE_CHECKING:
         ManagementOperation,
         ManagementValue,
     )
+    from gigas.storage.settings import MacroSettings
 
 __all__ = [
     "AnswerOutcome",
@@ -111,6 +112,7 @@ class CodexService:
         management_completed: Conversation management result callback.
         browse_goal_changed: Request number and target-specific browsing Goal callback.
         recording_failed: Operation identifier, record path and display-safe reason callback.
+        macro_unavailable: Report a failed skill installation or runtime check.
         factory: Runtime factory, or None to use the bundled app-server and app codex_home.
     """
 
@@ -126,6 +128,7 @@ class CodexService:
         management_completed: "Callable[[ManagementResult], None]",
         browse_goal_changed: "Callable[[int, BrowseGoalEvent], None]",
         recording_failed: "Callable[[str, str, str], None]",
+        macro_unavailable: "Callable[[str], None] | None" = None,
         factory: ConnectionFactory | None = None,
     ) -> None:
         """Bind borrowed input and synchronous result callbacks without connecting."""
@@ -140,7 +143,9 @@ class CodexService:
             else factory
         )
         self._input = inputs
-        self._resources = ConversationResources(data_root, reader, recording_failed)
+        self._resources = ConversationResources(
+            data_root, reader, recording_failed, macro_unavailable
+        )
         self._selection = ConversationSelection()
         self._execution_settings = ExecutionSettings()
         self._conversation: ConversationExecution | None = None
@@ -207,11 +212,15 @@ class CodexService:
         status = await asyncio.to_thread(directory_status, project.root)
         return ProjectFolderStatus(project, status)
 
-    def update_project(self, expected: "ProjectInfo", *, name: str, root: "Path") -> None:
+    def update_project(
+        self, expected: "ProjectInfo", *, name: str, root: "Path", refresh_tools: bool = False
+    ) -> None:
         """Save an edit and reconcile member workspaces through public metadata."""
         self._submit_management(
             "project_update",
-            lambda c: self._update_project(c, expected, name=name, root=root),
+            lambda c: self._update_project(
+                c, expected, name=name, root=root, refresh_tools=refresh_tools
+            ),
             project_id=expected.id,
         )
 
@@ -236,8 +245,20 @@ class CodexService:
         )
 
     async def _update_project(
-        self, connection: CodexConnection, expected: "ProjectInfo", *, name: str, root: "Path"
+        self,
+        connection: CodexConnection,
+        expected: "ProjectInfo",
+        *,
+        name: str,
+        root: "Path",
+        refresh_tools: bool = False,
     ) -> "ManagementValue":
+        if (
+            refresh_tools
+            and self._selection.target.project_id == expected.id
+            and root == expected.root
+        ):
+            await self._release_selection(connection)
         result = await self._project_manager(connection).update(expected, name=name, root=root)
         if not result.pending:
             self._selection.refresh_project(expected.id, result.project.root)
@@ -408,6 +429,10 @@ class CodexService:
                 _finish_io(self._change_project(path, generation=generation, create=False))
             )
         )
+
+    def set_macros(self, settings: "MacroSettings") -> None:
+        """Apply project permission and resolution after saving settings."""
+        self._resources.set_macros(settings)
 
     def set_observation_resolution(self, resolution: "ObservationResolution") -> None:
         """Apply a size to later observations on the owning loop without reconnecting.
@@ -670,6 +695,7 @@ class CodexService:
                             self.browse_goal_changed(generation, goal)
                     execution.receive(event)
 
+            await self._resources.prepare_macro_skill()
             connection = self._factory(options, receive)
             self._connection = connection
             self._conversation = self._make_execution(connection)
@@ -728,7 +754,9 @@ class CodexService:
         command: _OperationContext,
         call: "Callable[[CodexConnection], Awaitable[None]]",
     ) -> None:
-        connection = self._connection
+        # A disconnect queued during skill installation must see the pending connection.
+        async with self._resources_lock:
+            connection = self._connection
         if connection is None or command.generation != self._active_generation:
             if command.operation == "disconnect":
                 return

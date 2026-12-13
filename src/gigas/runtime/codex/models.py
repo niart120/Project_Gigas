@@ -72,6 +72,8 @@ class ThreadConfiguration:
     cwd: "Path"
     mcp_config: "JsonObject" = field(default_factory=dict, repr=False)
     project_id: str | None = None
+    macro_skill: "Path|None" = None
+    macros: bool = False
 
 
 @dataclass(frozen=True, slots=True)

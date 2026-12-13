@@ -4,7 +4,7 @@
 
 ## 所有と利用順
 
-既存のasyncioループ上で`GameIoMcpServer(observe, act, operations=…)`を作り、`await server.start()`で起動します。
+既存のasyncioループ上で`GameIoMcpServer(observe, act, operations=…, macros=False)`を作り、`await server.start()`で起動します。
 
 | 引数 | 呼出し先の契約 |
 |---|---|
@@ -26,12 +26,16 @@
 | `observe()` | 最新の画面キャッシュを観測する。 |
 | `act_and_observe(sequence, capture_interval_ms=…)` | 省略時は最終画像1枚を返す。指定時は正の整数ミリ秒ごとに入力と並行して撮影し、途中記録と最終画像をまとめる。 |
 | `dispatch(sequence)` | 実行を開始し、完了を待たずに `dispatch_id` を返す。列の形式・実行・排他は同期ツールと共通。 |
-| `poll(dispatch_id)` | 実行中は完了数・全要素数・現在の操作番号（1始まり）と最新画面、終了後は確定結果を返す。画像が取得できない場合も進捗を返す。 |
+| `run_macro(path, …)` | 許可したプロジェクトのみ。[Pythonマクロ](macros.md)を非同期実行する。 |
+| `poll(dispatch_id, wait_s=0)` | 最大30秒待つ。実行中は最新画面と進捗、終了後は確定結果を返す。固定列は完了数・全要素数・現在の操作番号（1始まり）、マクロは入力数・内部観測数・出力差分を含む。画像を取得できなくても進捗は返す。 |
+| `poll()` | 開始応答が途切れたときの即時照会。実行中なら `kind`（`sequence` または `macro`）とID、マクロなら相対パスも返す。実行中の入力がなければ `idle`。画像も出力も消費しない。 |
 | `cancel(dispatch_id)` | 指定した入力を止め、解除結果と最新キャッシュの画像を返す。自然終了と行き違った場合は確定結果を返す。 |
+
+進捗は画像の取得を始める時点の値を返す。マクロの開始・照会用の画像を符号化中に次の照会が届いた場合は、進捗と `observation_error.code=BUSY` を返し、先行する画像は添付しない。
 
 途中撮影は1周期後から予定終了時刻の手前まで行う。予定枚数は最終画像を含めて32枚まで。超過時の `INVALID_INTERVAL` 応答には最短間隔 `min_interval_ms` を含み、入力は送らない。途中記録 `samples` は予定順で、`offset_ms` は開始からの予定時点、`step` は撮影時の操作番号、`observation_id` は撮れなかった場合に null となる。画像ブロックは取得できた途中画像、最終画像の順。撮影の遅れや失敗で入力を遅らせず、列が中断・失敗した場合にも取得済みの画像を保持する。
 
-非同期実行の寿命は開始ターンまで。自然終了・中止後は接続内で直近の非同期実行1件を保持する。次の実行が終了するまでは前回のIDを照会できる。参照対象外なら `UNKNOWN_DISPATCH` を返す。`dispatch_id` の値は記録の `operation_id` と共通。
+非同期実行の寿命は開始ターンまで。自然終了・中止後は接続内で直近の非同期実行1件を保持する。次の実行が終了するまでは前回のIDを照会できる。参照対象外なら `UNKNOWN_DISPATCH` を返す。固定列の `dispatch_id` は記録の `operation_id` と共通。マクロの記録には `dispatch_id` を使う。
 
 `observe`は引数なしで最新の有効なFrameの画像を返します。`act_and_observe(sequence)`は有限・非空の入力列全体を検査してから呼出し先へ渡します。入力・解除完了後に最新キャッシュの画像を取得しますが、次の操作開始前に画像が選ばれる保証はありません。入力形式は[入力API](input-api.md)を参照してください。どちらも新しいFrameを待たず、入力が画面へ反映された保証にはしません。
 
@@ -41,7 +45,7 @@
 
 成功時は完成PNGのimage contentと、`observation_id`、`captured_at`、`source_frame`、`image`のJSON text contentを返します。入力時は`operation_id`を添えます。MCPで画像を再符号化せず、保存も同じObservationを使います。画像ファイルが応答時点で保存済みであることは保証しません。
 
-`observation_id`は、PNG符号化完了時のGIGAS実行PCのローカル時刻を表す`YYYYMMDDTHHMMSS-mmm`形式です。ローカル時刻がミリ秒まで一致する観測には同じIDが入ります。画像名と保存時の扱いは[記録付き観測API](../data/recorded-observation.md#画像と入力結果)を参照してください。
+`observation_id`は、PNG符号化後のGIGAS実行PCのローカル時刻を表す`YYYYMMDDTHHMMSS-mmm`形式です。同じ観測サービスで直前のIDと重なると、時刻を取り直します。画像名と重複時の扱いは[記録付き観測API](../data/recorded-observation.md#画像と入力結果)を参照してください。
 
 途中記録のない同期要求の失敗は画像なしの`isError: true`とし、`code`・`message`を返します。入力要求では判明した`phase`、`completed_steps`、`input_sent`、`neutral`、受理した操作の`operation_id`も返します。観測だけが失敗した場合はMCPのcodeとphaseに観測エラーを示し、入力の完了要素数・送出・解除結果を保持します。保存失敗は既に返した応答を変更せず、記録側の診断通知で扱います。
 

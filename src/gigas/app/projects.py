@@ -9,6 +9,7 @@ from gigas.runtime.codex.models import SessionStatus
 from gigas.services.application import ServiceEvent
 from gigas.services.conversations import ManagementResult
 from gigas.services.projects import ProjectDeleted, ProjectDetails, ProjectFolderStatus
+from gigas.storage.settings import MacroSettings
 from gigas.ui.notifications import Notice
 from gigas.ui.project_dialog import ProjectEditDialog, project_delete_confirmation
 
@@ -30,6 +31,7 @@ class ProjectController(QObject):
     """
 
     archive_project_ready = Signal(object)
+    permission_changed = Signal(str, object)
 
     def __init__(
         self,
@@ -43,6 +45,7 @@ class ProjectController(QObject):
         self.window = window
         self.service = service
         self.conversations = conversations
+        self.macros = MacroSettings()
         self.editor: ProjectEditDialog | None = None
         self.confirmation: QMessageBox | None = None
         self._intent: tuple[int, str, str] | None = None
@@ -87,6 +90,8 @@ class ProjectController(QObject):
 
     def _show_editor(self, project: "ProjectInfo") -> None:
         editor = ProjectEditDialog(project, self.window)
+        allowed = self.macros.allows(project.id, project.root)
+        editor.macros.setChecked(allowed)
         self.editor = editor
         generation = self.conversations.generation
 
@@ -100,7 +105,9 @@ class ProjectController(QObject):
             self._operation = generation, project.id, "project_update"
             editor.set_pending(True)
             self.window.connection.set_project_busy(True)
-            self.service.update_project(project, name=name, root=root)
+            self.service.update_project(
+                project, name=name, root=root, refresh_tools=allowed != editor.macros.isChecked()
+            )
 
         editor.save_requested.connect(save)
         editor.delete_requested.connect(lambda: self._confirm_delete(project))
@@ -177,9 +184,18 @@ class ProjectController(QObject):
             details = value.value
             self.conversations.apply_project(details.project, details.threads)
             self.window.sidebar.set_directory_status(details.project.id, details.directory_status)
+            enabled = (
+                self.editor is not None
+                and self.editor.macros.isChecked()
+                and self.editor.project.root == details.project.root
+            )
+            self.permission_changed.emit(
+                details.project.id, details.project.root if enabled else None
+            )
             self.window.statusBar().showMessage("プロジェクトを保存しました", 4000)
         elif isinstance(value.value, ProjectDeleted):
             self.conversations.remove_project(value.value.project_id)
+            self.permission_changed.emit(value.value.project_id, None)
             self.window.statusBar().showMessage("プロジェクトを削除しました", 4000)
         if self.editor is not None:
             self.editor.accept()

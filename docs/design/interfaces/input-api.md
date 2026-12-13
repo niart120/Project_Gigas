@@ -73,6 +73,8 @@ finally:
 
 `start(sequence, progress=None)`へはparserの戻り値、または生成済みInputStepの非空tupleを渡します。サービスは共通条件や非空条件を検査し直しません。同期的に受付とtask登録を行い、受理時は`(operation_id, task)`、拒否時はoperation_idのない`OperationResult`を返します。別の列が解除中まで含めて実行中なら`BUSY`、機器が使用不能なら`INPUT_DISABLED`です。待ち行列や自動再送はありません。機器能力は入力前に列全体へ確認します。
 
+[Pythonマクロ](macros.md)では、親の実行管理が `start_macro(drive, trace=None)` を呼びます。受付と戻り値は固定列の `start` と共通です。親の `drive` は合成済み状態ごとに `await send(state)` を呼び、サービスが送信前に機器への適合を調べます。`trace` は送出を試みた状態と送出成否を受け取ります。解除も対象です。記録保存はこのコールバック内で待ちません。
+
 返されたtaskは`asyncio.shield`で待ちます。要求を取り消す場合は、捕捉したそのtaskが未完了かつ取消し未要求のときだけ`cancel()`し、同じtaskから送信・解除の結果を回収します。後から始まった別の操作へ取消しを送ってはいけません。開始前の取消しではtaskが`CancelledError`で終わり、入力は送られません。
 
 `OperationResult`は入力だけの結果です。`code`、`phase`、`operation_id`、`completed_steps`、`interrupted`、`input_sent`、`neutral`、`message`を持ち、観測画像は含みません。`code="OK"`は列と解除の処理が完了した意味で、実機のACKやゲームへの反映を保証しません。開始済みpress・neutralの全byte送出が確認できた場合は、取消し中でも`sent`として結果へ残します。

@@ -1,10 +1,12 @@
 """Project editing and deletion confirmations using native, nonblocking dialogs."""
 
+from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -61,6 +63,11 @@ class ProjectEditDialog(QDialog):
         self.choose_button.clicked.connect(self._choose_folder)
         row.addWidget(self.choose_button)
         layout.addLayout(row)
+        self.macros = QCheckBox("Pythonマクロを許可", self)
+        self.consent: QMessageBox | None = None
+        self.macros.clicked.connect(self._confirm_macros)
+        self.folder.textChanged.connect(self._folder_changed)
+        layout.addWidget(self.macros)
         self.status = QLabel("保存中", self)
         self.status.hide()
         layout.addWidget(self.status)
@@ -91,6 +98,49 @@ class ProjectEditDialog(QDialog):
         self.name.setFocus()
         self._render()
 
+    def _folder_changed(self) -> None:
+        self.macros.setChecked(False)
+        self._render()
+
+    def _confirm_macros(self, enabled: bool) -> None:
+        if not enabled:
+            return
+        self.macros.setChecked(False)
+        box = QMessageBox(self)
+        self.consent = box
+        box.setWindowModality(Qt.WindowModality.NonModal)
+        box.setWindowTitle("マクロの実行許可")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(
+            "<p><b>このプロジェクトでPythonマクロの実行を許可しますか？</b></p>"  # noqa: RUF001
+            "<p>対象フォルダー<br>"
+            f"<code style='white-space: pre-wrap'>{escape(str(self.project.root))}</code></p>"
+        )
+        box.setInformativeText(
+            "<p>エージェントは毎回の確認なしにマクロを作成・実行し、ゲームを操作できます。</p>"
+            "<p>マクロはこのフォルダー内のファイルを変更・削除できます。<br>"
+            "信頼できるプロジェクトの場合にのみ許可してください。</p>"
+        )
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        box.button(QMessageBox.StandardButton.Yes).setText("許可")
+        box.button(QMessageBox.StandardButton.Cancel).setText("キャンセル")
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+
+        def decided(result: int) -> None:
+            self.consent = None
+            self.macros.setChecked(
+                result == QMessageBox.StandardButton.Yes
+                and Path(self.folder.text()) == self.project.root
+            )
+            box.deleteLater()
+            self._render()
+
+        box.finished.connect(decided)
+        self.finished.connect(box.reject)
+        self._render()
+        box.show()
+
     def _choose_folder(self) -> None:
         selected = QFileDialog.getExistingDirectory(
             self, "プロジェクトフォルダー", self.folder.text()
@@ -100,7 +150,7 @@ class ProjectEditDialog(QDialog):
             self.folder.setCursorPosition(0)
 
     def _save(self) -> None:
-        if not self._pending and self.name.text().strip():
+        if self.save_button.isEnabled():
             self.save_requested.emit(self.name.text().strip(), Path(self.folder.text()))
 
     def set_pending(self, pending: bool) -> None:
@@ -109,10 +159,12 @@ class ProjectEditDialog(QDialog):
         self._render()
 
     def _render(self) -> None:
-        self.save_button.setEnabled(not self._pending and bool(self.name.text().strip()))
+        available = not self._pending and self.consent is None
+        self.macros.setEnabled(available and Path(self.folder.text()) == self.project.root)
+        self.save_button.setEnabled(available and bool(self.name.text().strip()))
         self.name.setEnabled(not self._pending)
-        self.choose_button.setEnabled(not self._pending)
-        self.delete_button.setEnabled(not self._pending)
+        self.choose_button.setEnabled(available)
+        self.delete_button.setEnabled(available)
         self.status.setVisible(self._pending)
         self.cancel_button.setText("閉じる" if self._pending else "キャンセル")
 

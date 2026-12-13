@@ -119,7 +119,13 @@ class ConversationExecution:
         self._preparation = ThreadPreparation(connection, resources, selection, self._activate)
         self._goals = GoalTracker()
         self._turn: _Turn | None = None
-        resources.dispatch_allowed = lambda: self._turn is not None
+        resources.inputs = inputs
+        resources.dispatch_allowed = lambda: (
+            self._turn is not None
+            and self._stopping is None
+            and not self._closing()
+            and self._resources.records_bound
+        )
         self._requests = HumanRequests()
         self._sending: _Submission | None = None
         self._stopping: _Stop | None = None

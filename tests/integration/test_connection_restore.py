@@ -49,8 +49,12 @@ def test_successful_codex_connection_is_restored_until_explicit_disconnect(
         close(qtbot, shell)
 
     restored, peer, _ = make_shell(path)
+    results: list[ServiceResult] = []
+    restored.service.completed.connect(results.append)
     restored.start()
     try:
+        qtbot.waitUntil(lambda: any(result.operation == "connect" for result in results))
+        assert not next(result for result in results if result.operation == "connect").error
         qtbot.waitUntil(restored.window.connection.disconnect_action.isEnabled)
         assert any(method == "initialize" for method, _ in peer.calls)
         assert not any(

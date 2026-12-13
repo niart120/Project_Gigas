@@ -93,6 +93,7 @@ class ApplicationShell(QObject):
         self._io_request: _SettingsRequest | None = None
         self._pending_codex_connection: bool | None = None
         self._project_pending = False
+        self._permission: tuple[str, Path | None] | None = None
         self.ready = False
         self._settings_error_notice: Notice | None = None
         self._exit_requested = False
@@ -172,6 +173,7 @@ class ApplicationShell(QObject):
         self.service.completed.connect(self._render)
         self.service.project_completed.connect(self._project_complete)
         self.service.recording_failed.connect(self._recording_failed)
+        self.service.macro_unavailable.connect(self._macro_unavailable)
         self.service.input_ports.connect(self._input_ports_received)
         self.service.input_changed.connect(self._input_changed)
         self.service.manual_changed.connect(self._manual_changed)
@@ -180,6 +182,7 @@ class ApplicationShell(QObject):
         self.conversations = ConversationController(self.window, self.service, self)
         self.projects = ProjectController(self.window, self.service, self.conversations, self)
         self.archives = ArchiveController(self.conversations)
+        self.projects.permission_changed.connect(self._save_permission)
         self.projects.archive_project_ready.connect(self.archives.bulk)
         panel.state_changed.connect(self._render)
 
@@ -469,6 +472,18 @@ class ApplicationShell(QObject):
             self._resolve_close()
         self._render()
 
+    @Slot(str)
+    def _macro_unavailable(self, details: str) -> None:
+        self.window.notifications.publish(
+            Notice(
+                "codex",
+                "Pythonマクロを利用できません",
+                "許可設定は維持されます。詳細のフォルダーとアクセス権を確認し、"
+                "Codexに再接続してください。",
+                details,
+            )
+        )
+
     @Slot(str, str, str)
     def _recording_failed(self, identifier: str, path: str, reason: str) -> None:
         self.window.notifications.publish(
@@ -593,6 +608,7 @@ class ApplicationShell(QObject):
                     - serial_fields
                     - {
                         "observation_resolution",
+                        "macros",
                         "show_reasoning",
                         "web_search_enabled",
                         "memory_enabled",
@@ -623,6 +639,20 @@ class ApplicationShell(QObject):
         ):
             self._request(_SettingsRequest(replace(self.baseline, window_size_preset=key)))
 
+    def _save_permission(self, project_id: str, folder: Path | None) -> None:
+        if self.baseline.macros.with_permission(project_id, folder) == self.baseline.macros:
+            return
+        self._permission = (project_id, folder)
+        self._project_pending = True
+        self._submit_permission()
+
+    def _submit_permission(self) -> None:
+        if self._permission is None or self._io_request is not None:
+            self._render()
+            return
+        macros = self.baseline.macros.with_permission(*self._permission)
+        self._request(_SettingsRequest(replace(self.baseline, macros=macros)))
+
     def _request(self, request: _SettingsRequest) -> None:
         if self._io_request is not None or self.committed:
             return
@@ -641,17 +671,23 @@ class ApplicationShell(QObject):
                 "input_requested": request.input_apply,
             },
         )
+        permissions_changed = self.baseline.macros.projects != settings.macros.projects
         self.baseline = settings
         self.archives.auto_archive_days = settings.auto_archive_days
+        self.projects.macros = settings.macros
         self.ready = True
         if self.dialog is not None and self.dialog.isVisible():
+            draft = self.dialog.values()
             self.dialog.set_values(
-                replace(self.dialog.values(), codex_auto_connect=settings.codex_auto_connect)
+                replace(draft, macros=replace(draft.macros, projects=settings.macros.projects))
+                if permissions_changed
+                else replace(draft, codex_auto_connect=settings.codex_auto_connect)
                 if request.connection_memory
                 else settings
             )
         self.video.set_preview_fps(settings.preview_fps)
         self.service.set_observation_resolution(settings.observation_resolution)
+        self.service.set_macros(settings.macros)
         self.service.set_execution_settings(_execution_settings(settings))
         self.window.video.view.set_letterbox(settings.preview_letterbox)
         self.window.connection.transcript.set_reasoning_visible(settings.show_reasoning)
@@ -674,6 +710,13 @@ class ApplicationShell(QObject):
         if not isinstance(result, OperationResult) or self._io_request is None:
             return
         request, self._io_request = self._io_request, None
+        if (
+            self._permission is not None
+            and request.snapshot is not None
+            and request.snapshot.macros.projects != self.baseline.macros.projects
+        ):
+            self._permission = None
+            self._project_pending = False
         if result.settings is not None:
             self._apply_saved(request, result.settings)
             if request.snapshot is None and result.settings.codex_auto_connect:
@@ -690,6 +733,11 @@ class ApplicationShell(QObject):
                     "Codexの接続状態を保存できませんでした。接続状態は変更していません。"
                     "設定ファイルと詳細を確認し、接続または切断をやり直してください。"
                     if request.connection_memory
+                    else (
+                        "マクロの許可設定を保存できませんでした。従来の設定が有効です。"
+                        "詳細を確認し、プロジェクトの編集から再度保存してください。"
+                    )
+                    if request.snapshot.macros.projects != self.baseline.macros.projects
                     else "プロジェクトは選択済みですが、次回選択時の候補を保存できませんでした。"
                     "設定ファイルと詳細を確認してから、プロジェクトを選び直してください。"
                     if request.snapshot.last_project_path != self.baseline.last_project_path
@@ -702,6 +750,8 @@ class ApplicationShell(QObject):
                 self.wait_expired = False
             self._settings_error_notice = Notice("settings", title, explanation, result.error)
             self.window.notifications.publish(self._settings_error_notice)
+        if self._permission is not None:
+            self._submit_permission()
         self._save_codex_connection()
         if self._exit_requested and not self._project_pending and self._io_request is None:
             self._resolve_close()

@@ -3,7 +3,7 @@
 import os
 import tempfile
 from collections.abc import MutableMapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -18,6 +18,27 @@ if TYPE_CHECKING:
     from gigas.game_io.observation import ObservationResolution
 
 AUTO_ARCHIVE_DAYS = (0, 1, 7, 14, 30, 90)
+
+
+@dataclass(frozen=True, slots=True)
+class MacroSettings:
+    """Explicit project and folder pairs. None follows the MCP resolution."""
+
+    projects: tuple[tuple[str, Path], ...] = ()
+    resolution: "ObservationResolution|None" = None
+
+    def allows(self, project_id: str | None, cwd: Path) -> bool:
+        """Match both server identity and workspace without resolving aliases."""
+        return project_id is not None and (project_id, cwd) in self.projects
+
+    def with_permission(self, project_id: str, root: Path | None) -> "MacroSettings":
+        """Bind to the approved root or revoke on deletion, move or opt-out."""
+        projects = dict(self.projects)
+        if root is None:
+            projects.pop(project_id, None)
+        else:
+            projects[project_id] = root
+        return replace(self, projects=tuple(projects.items()))
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +94,7 @@ class Settings:
     approvals_reviewer: Literal["auto_review", "user"] = "auto_review"
     codex_auto_connect: bool = False
     auto_archive_days: int = 0
+    macros: MacroSettings = MacroSettings()
 
 
 class SettingsError(ValueError):
@@ -136,6 +158,16 @@ def _settings_from_document(document: MutableMapping[str, object], path: "Path")
     capture = _table(document, "capture", path)
     observation = _table(document, "observation", path)
     project = _table(document, "project", path)
+    macro = _table(document, "macro", path)
+    grants = _table(macro, "projects", path)
+    resolution = macro.get("resolution", "mcp")
+    projects = []
+    for identifier in grants:
+        root = Path(_text(grants, identifier, path))
+        if not identifier.strip() or not root.is_absolute():
+            message = f"{path}: macro.projects requires a project ID and absolute root"
+            raise SettingsError(message)
+        projects.append((str(identifier), root))
     serial = _table(_table(document, "controller", path), "serial", path)
     agent = _table(document, "agent", path)
     gui = _table(document, "gui", path)
@@ -180,6 +212,10 @@ def _settings_from_document(document: MutableMapping[str, object], path: "Path")
         observation_resolution=_observation_resolution(
             observation.get("resolution", "full_hd"), path
         ),
+        macros=MacroSettings(
+            tuple(projects),
+            None if resolution == "mcp" else _observation_resolution(resolution, path),
+        ),
         last_project_path=_text(project, "last_path", path),
     )
 
@@ -220,6 +256,13 @@ def save_settings(path: "Path", settings: Settings) -> None:
         observation, "resolution", _observation_resolution(settings.observation_resolution, path)
     )
     _set_text(project, "last_path", settings.last_project_path)
+    macro = _ensure_table(document, "macro", path)
+    _set_text(macro, "resolution", settings.macros.resolution or "mcp")
+    approved = _ensure_table(macro, "projects", path)
+    for old in set(approved) - dict(settings.macros.projects).keys():
+        del approved[old]
+    for identifier, root in settings.macros.projects:
+        _set_text(approved, identifier, str(root))
     _set_text(capture, "device", settings.capture_device)
     for key, value in (
         ("fps", settings.capture_fps),

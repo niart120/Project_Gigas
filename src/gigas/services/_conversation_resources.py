@@ -1,12 +1,16 @@
 """Own a conversation's workspace, recording and MCP endpoint on one loop."""
 
 import asyncio
+import logging
 from functools import partial
 from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING
 
 from gigas.game_io.observation import ObservationError
+from gigas.macro._mxc import probe
+from gigas.macro.session import MacroSession
 from gigas.mcp.game_io import TOOL_TIMEOUT_SECONDS, GameIoMcpServer
+from gigas.prompts.macro import SKILL_PATH, install_skill
 from gigas.runtime.codex.models import ThreadConfiguration
 from gigas.services._game_io_tools import GameOperations, act_and_observe
 from gigas.services._workspaces import _require_directory, resolve_workspace
@@ -14,6 +18,7 @@ from gigas.services.input import OperationResult
 from gigas.services.observation import ObservationService
 from gigas.services.recording import RecordingService
 from gigas.storage.records import GameIoRecordWriter, RecordError
+from gigas.storage.settings import MacroSettings
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -24,6 +29,7 @@ if TYPE_CHECKING:
     from gigas.game_io.observation import Observation, ObservationResolution
     from gigas.runtime.codex.management import CodexManagement
     from gigas.services._game_io_tools import TrackedInputStart as InputStart
+    from gigas.services.input import InputService
     from gigas.storage.records import DialogueRecordType
 
 
@@ -35,8 +41,14 @@ class ConversationResources:
         data_root: "Path",
         reader: "CaptureReader",
         failed: "Callable[[str, str, str], None]",
+        macro_unavailable: "Callable[[str], None] | None" = None,
     ) -> None:
         """Retain dependencies without opening directories or an HTTP listener."""
+        self.inputs: InputService | None = None
+        self.macro_settings = MacroSettings()
+        self._macro_unavailable = macro_unavailable or logging.getLogger(__name__).warning
+        self._skill_available = False
+        self._macros: MacroSession | None = None
         self._data_root = data_root
         self._reader = reader
         self._failed = failed
@@ -117,20 +129,43 @@ class ConversationResources:
             self.report_failure(error)
             raise
 
+    async def prepare_macro_skill(self) -> None:
+        """Refresh the bundled skill before connecting, retrying on every reconnect."""
+        home = self._data_root / "codex_home"
+        try:
+            await asyncio.to_thread(install_skill, home)
+        except OSError as error:
+            self._skill_available = False
+            path = error.filename2 or error.filename or (home / SKILL_PATH).parent
+            self._macro_unavailable(
+                f"gigas-macro の配置に失敗しました。\n{path}\n{error.strerror or error}"
+            )
+        else:
+            self._skill_available = True
+
     async def _prepare_endpoint(
         self, cwd: "Path", start_input: "InputStart", *, project_id: str | None
     ) -> ThreadConfiguration:
         if self._mcp is None:
+            if self._skill_available and self.macro_settings.allows(project_id, cwd):
+                try:
+                    await asyncio.to_thread(probe, cwd)
+                except (OSError, ValueError) as error:
+                    self._macro_unavailable(
+                        f"マクロの実行条件を確認できませんでした。\n{cwd}\n{error}"
+                    )
+                else:
+                    self._macros = MacroSession(cwd)
             self._mcp = GameIoMcpServer(
                 self._observe,
                 partial(self._act, start_input=start_input),
                 operations=partial(self._operations_for, start_input),
+                macros=self._macros is not None,
             )
             try:
                 await self._mcp.start()
             except BaseException:
-                await self._mcp.close()
-                self._mcp = None
+                await self.drain()
                 raise
         prefix = f"mcp_servers.{self._mcp.server_name}."
         endpoint = self._mcp.config
@@ -146,6 +181,7 @@ class ConversationResources:
                     "dispatch",
                     "poll",
                     "cancel",
+                    *(["run_macro"] if self._macros else []),
                 ],
                 prefix + "required": True,
                 prefix + "startup_timeout_sec": 10,
@@ -153,8 +189,11 @@ class ConversationResources:
                 prefix + "tools.act_and_observe.approval_mode": "approve",
                 prefix + "tools.dispatch.approval_mode": "approve",
                 prefix + "tools.cancel.approval_mode": "approve",
+                **({prefix + "tools.run_macro.approval_mode": "approve"} if self._macros else {}),
             },
             project_id=project_id,
+            macro_skill=self._data_root / "codex_home" / SKILL_PATH,
+            macros=self._macros is not None,
         )
 
     async def bind_records(self, thread_id: str) -> None:
@@ -207,8 +246,17 @@ class ConversationResources:
                 self._observations,
                 self._recording,
                 dispatch_allowed=self.dispatch_allowed,
+                macros=self._macros,
+                inputs=self.inputs,
+                macro_resolution=self.macro_settings.resolution,
             )
         return self._operations
+
+    def set_macros(self, settings: MacroSettings) -> None:
+        """Apply saved resolution to future starts and permission to the next endpoint."""
+        self.macro_settings = settings
+        if self._operations:
+            self._operations.macro_resolution = settings.resolution
 
     def record_dialogue(self, kind: "DialogueRecordType", text: str) -> None:
         """Queue an already selected body without interpreting submission acceptance."""
@@ -237,11 +285,13 @@ class ConversationResources:
 
     async def close_endpoint(self) -> None:
         """Close HTTP intake while the service joins the runtime independently."""
+        self.stop_dispatch()
         if self._mcp is not None:
             await self._mcp.close()
 
     async def drain(self) -> None:
         """Close the endpoint and recover encoding and saves, including after failures."""
+        self.stop_dispatch()
         try:
             if self._mcp is not None:
                 try:
@@ -256,6 +306,9 @@ class ConversationResources:
                 if self._operations.finishing:
                     await asyncio.shield(self._operations.finishing)
                 self._operations = None
+            if self._macros:
+                await self._macros.close()
+                self._macros = None
             if self._observations is not None:
                 try:
                     await self._observations.drain()

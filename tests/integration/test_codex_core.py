@@ -19,6 +19,48 @@ if TYPE_CHECKING:
     from gigas.services.codex_models import ServiceResult
 
 
+def _service(
+    path: Path, peer: FakePeer, inputs: InputService, results: "asyncio.Queue[ServiceResult]"
+) -> CodexService:
+    def factory(
+        options: ConnectionOptions, emit: "Callable[[RuntimeEvent], None]"
+    ) -> CodexConnection:
+        return CodexConnection(peer, options, emit)
+
+    return CodexService(
+        path,
+        CaptureReader(CaptureSnapshot),
+        inputs,
+        factory=factory,
+        received=lambda _event: None,
+        completed=results.put_nowait,
+        project_completed=lambda _result: None,
+        management_completed=lambda _result: None,
+        browse_goal_changed=lambda _generation, _goal: None,
+        recording_failed=lambda _operation, _path, _reason: None,
+    )
+
+
+def test_disconnect_during_skill_installation_closes_the_new_connection(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        peer = FakePeer()
+        inputs = InputService()
+        results: asyncio.Queue[ServiceResult] = asyncio.Queue()
+        service = _service(tmp_path, peer, inputs, results)
+        try:
+            # Both requests are queued before the installer yields to the event loop.
+            service.connect_runtime(ConnectionOptions(tmp_path), 1)
+            service.disconnect_runtime()
+            completed = [await asyncio.wait_for(results.get(), 5) for _ in range(2)]
+            assert any(r.operation == "disconnect" and not r.error for r in completed)
+            assert peer.closed
+        finally:
+            await service.close()
+            await inputs.close()
+
+    asyncio.run(scenario())
+
+
 def test_codex_lifecycle_on_callers_loop_retains_borrowed_input(tmp_path: Path) -> None:
     async def scenario() -> None:
         peer = FakePeer()
@@ -27,23 +69,7 @@ def test_codex_lifecycle_on_callers_loop_retains_borrowed_input(tmp_path: Path) 
         await inputs.connect(device)
         results: asyncio.Queue[ServiceResult] = asyncio.Queue()
 
-        def factory(
-            options: ConnectionOptions, emit: "Callable[[RuntimeEvent], None]"
-        ) -> CodexConnection:
-            return CodexConnection(peer, options, emit)
-
-        service = CodexService(
-            tmp_path,
-            CaptureReader(CaptureSnapshot),
-            inputs,
-            factory=factory,
-            received=lambda _event: None,
-            completed=results.put_nowait,
-            project_completed=lambda _result: None,
-            management_completed=lambda _result: None,
-            browse_goal_changed=lambda _generation, _goal: None,
-            recording_failed=lambda _operation, _path, _reason: None,
-        )
+        service = _service(tmp_path, peer, inputs, results)
         try:
             service.connect_runtime(ConnectionOptions(tmp_path), 7)
             connected = await asyncio.wait_for(results.get(), 5)

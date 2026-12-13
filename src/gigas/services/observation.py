@@ -2,9 +2,10 @@
 
 import asyncio
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from gigas.game_io.observation import Observation, ObservationError
+from gigas.game_io.observation import Observation, ObservationError, current_observation_id
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,12 @@ class ObservationService:
         self._reader = reader
         self._on_save_error = on_save_error
         self._worker: asyncio.Task[Observation] | None = None
+        self._last_id: str | None = None
+
+    def latest(self) -> "Frame|None":
+        """Return a valid snapshot without encoding, saving or waiting for another frame."""
+        snapshot = self._reader.snapshot()
+        return snapshot.frame if snapshot.phase == "streaming" else None
 
     async def observe(self) -> "Observation":
         """Encode the latest streaming frame without waiting for persistence.
@@ -70,14 +77,14 @@ class ObservationService:
             message = "観測画像の符号化中です"
             logger.warning(message, extra={"event": "observation.rejected", "code": "BUSY"})
             raise ObservationError("BUSY", message)
-        snapshot = self._reader.snapshot()
-        if snapshot.phase != "streaming" or snapshot.frame is None:
+        frame = self.latest()
+        if frame is None:
             message = "観測できる映像がありません"
             logger.warning(
                 message, extra={"event": "observation.rejected", "code": "DEVICE_UNAVAILABLE"}
             )
             raise ObservationError("DEVICE_UNAVAILABLE", message)
-        self._worker = asyncio.create_task(self._encode(snapshot.frame, self.resolution))
+        self._worker = asyncio.create_task(self._encode(frame, self.resolution))
         self._worker.add_done_callback(_retrieve_exception)
         return await asyncio.shield(self._worker)
 
@@ -96,6 +103,18 @@ class ObservationService:
                 },
             )
             raise
+        if observation.observation_id == self._last_id:
+            # Back-to-back progress and final captures can finish in one clock tick.
+            # Bound the wait even if the wall clock stops advancing.
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 0.1
+            while loop.time() < deadline:
+                await asyncio.sleep(0.001)
+                identifier = current_observation_id()
+                if identifier != self._last_id:
+                    observation = replace(observation, observation_id=identifier)
+                    break
+        self._last_id = observation.observation_id
         self._recording.submit_observation(observation, on_error=self._on_save_error)
         return observation
 

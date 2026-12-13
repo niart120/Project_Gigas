@@ -7,6 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, Slot
 
+from gigas.macro._mxc import probe
 from gigas.storage.settings import Settings, SettingsError, load_settings, save_settings
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,7 @@ class SettingsWorker(QObject):
         self._path = path
         self._io = io
         self._owner_thread = self.thread()
+        self._saved = Settings()
 
     @Slot()
     def retire(self) -> None:
@@ -75,6 +77,12 @@ class SettingsWorker(QObject):
             if operation == "load":
                 values = self._io.load(self._path)
             elif operation == "save" and isinstance(snapshot, Settings):
+                for pid, folder in snapshot.macros.projects:
+                    if not self._saved.macros.allows(pid, folder):
+                        try:
+                            probe(folder)
+                        except (OSError, ValueError) as error:
+                            raise SettingsError(str(error)) from error
                 self._io.save(self._path, snapshot)
                 values = snapshot
             else:
@@ -95,4 +103,5 @@ class SettingsWorker(QObject):
             logger.info(
                 "Settings operation completed", extra={**fields, "event": "settings.completed"}
             )
+            self._saved = values
             self.completed.emit(OperationResult(settings=values))
