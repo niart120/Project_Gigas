@@ -15,7 +15,7 @@
 | 機能 | [会話・Goal・再開](design/functions/conversations.md)、[プロジェクト管理](design/functions/projects.md)、[ゲームI/O](design/functions/game-io.md) |
 | 画面と操作 | [デスクトップGUI](design/ui/desktop.md) |
 | Codexとの接続 | [通信と実行設定](design/interfaces/codex.md)、[接続・管理API](design/interfaces/codex-api.md)、[アプリケーションサービスAPI](design/interfaces/application-api.md) |
-| 映像・入力との接続 | [映像取得API](design/interfaces/video-api.md)、[入力API](design/interfaces/input-api.md)、[ゲームI/O MCP](design/interfaces/observation-mcp.md) |
+| 映像・入力との接続 | [映像取得API](design/interfaces/video-api.md)、[入力API](design/interfaces/input-api.md)、[ゲームI/O MCP](design/interfaces/observation-mcp.md)、[Pythonマクロ](design/interfaces/macros.md) |
 | データと保存 | [データの配置・所有](design/data/storage.md)、[観測・記録APIと保存形式](design/data/recorded-observation.md)、[診断ログ](design/data/diagnostics.md) |
 
 ## 利用・開発の手順

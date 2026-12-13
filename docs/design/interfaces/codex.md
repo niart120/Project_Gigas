@@ -51,6 +51,7 @@ App Serverの起動と会話の開始・再開では`features.prefer_mxc = true`
 | 標準自動記憶 | 生成・利用をまとめて切替。OFFでも既存データは削除しない |
 | MCP | 継承された外部MCP設定を無効化し、GIGASのゲームMCPを設定 |
 | 指示 | 同梱`play.md`を`developerInstructions`へ渡す。標準のAGENTS・Skills探索も有効 |
+| Pythonマクロ | 許可した作業場所でのみ共通指示に案内を加え、`run_macro` を公開し実行を自動許可する。専用homeに同梱の `gigas-macro` を展開し、開始・再開時の `skills.config` でその絶対パスの有効・無効を指定する。他の設定は引き継ぐ |
 
 Apps・Plugins・Hooksと外部通知は無効。Web・記憶・承認方法の変更は、次の新規開始・再開で適用する。同じロード済み会話のモデル・推論レベルは、設定更新の成功後に選択を確定する。
 
