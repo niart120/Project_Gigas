@@ -1,5 +1,6 @@
 """Project editing and deletion confirmations using native, nonblocking dialogs."""
 
+from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -110,14 +111,16 @@ class ProjectEditDialog(QDialog):
         box.setWindowModality(Qt.WindowModality.NonModal)
         box.setWindowTitle("マクロの実行許可")
         box.setIcon(QMessageBox.Icon.Warning)
-        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setTextFormat(Qt.TextFormat.RichText)
         box.setText(
-            f"このフォルダーでPythonマクロの作成・実行を自動で許可しますか\n{self.project.root}"
+            "<p><b>このプロジェクトでPythonマクロの実行を許可しますか？</b></p>"  # noqa: RUF001
+            "<p>対象フォルダー<br>"
+            f"<code style='white-space: pre-wrap'>{escape(str(self.project.root))}</code></p>"
         )
         box.setInformativeText(
-            "エージェントは実行ごとの確認なしにゲームを操作し、recordsを含むフォルダー内のファイルを変更・削除できます。"
-            "既存のハードリンクを通じて外部のファイルが変わることもあります。"
-            "MXCの制限は誤操作の防止用です。信頼できるプロジェクトに限って許可してください。"
+            "<p>エージェントは毎回の確認なしにマクロを作成・実行し、ゲームを操作できます。</p>"
+            "<p>マクロはこのフォルダー内のファイルを変更・削除できます。<br>"
+            "信頼できるプロジェクトの場合にのみ許可してください。</p>"
         )
         box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
         box.button(QMessageBox.StandardButton.Yes).setText("許可")

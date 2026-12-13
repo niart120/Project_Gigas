@@ -123,7 +123,7 @@ class SettingsDialog(QDialog):
         capture_form.addRow("取得解像度", self.capture_resolution)
         self.observation_resolution = QComboBox(self)
         self.macro_resolution = QComboBox(self)
-        self.macro_resolution.addItem("MCP観測と同じ", "mcp")
+        self.macro_resolution.addItem("MCP解像度", "mcp")
         for label, key in (
             ("オリジナル", "original"),
             ("Full HD", "full_hd"),
@@ -135,7 +135,7 @@ class SettingsDialog(QDialog):
             self.macro_resolution.addItem(label, key)
         self.observation_resolution.setCurrentIndex(self.observation_resolution.findData("full_hd"))
         self.observation_resolution.currentIndexChanged.connect(self.changed)
-        capture_form.addRow("観測解像度", self.observation_resolution)
+        capture_form.addRow("MCP解像度", self.observation_resolution)
         self.macro_resolution.currentIndexChanged.connect(self.changed)
         capture_form.addRow("マクロ解像度", self.macro_resolution)
         controller_form = self._group(io_form, "コントローラー")
