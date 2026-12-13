@@ -76,12 +76,6 @@ class MacroRun:
         return image
 
     async def progress(self) -> ToolOutcome:
-        image = None
-        if not self.input_task.done():
-            # The run owns the capture even when the requesting HTTP call goes away.
-            if self._capture is None or self._capture.done():
-                self._capture = asyncio.create_task(self._observe_progress())
-            image = await asyncio.shield(self._capture)
         metadata: dict[str, object] = {
             "dispatch_id": self.identifier,
             "status": "running",
@@ -89,8 +83,15 @@ class MacroRun:
             "inputs": self.completed,
             "path": self.invocation.request.path,
             "observations": self.invocation.observations,
-            **self.invocation.output(),
         }
+        image = None
+        if self._capture is not None and not self._capture.done():
+            image = ObservationError("BUSY", "観測画像の符号化中です")
+        elif not self.input_task.done():
+            # The run owns the capture even when the requesting HTTP call goes away.
+            self._capture = asyncio.create_task(self._observe_progress())
+            image = await asyncio.shield(self._capture)
+        metadata.update(self.invocation.output())
         if isinstance(image, ObservationError):
             metadata["observation_error"] = {"code": image.code, "message": str(image)}
             image = None

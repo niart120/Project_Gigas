@@ -340,7 +340,6 @@ class GameOperations:
             return (await asyncio.shield(finishing)).deliver()
         if isinstance(run, MacroRun):
             return await run.progress()
-        image = await try_observe(self.observations)
         metadata: dict[str, object] = {
             "dispatch_id": identifier,
             "status": "running",
@@ -348,6 +347,7 @@ class GameOperations:
             "total_steps": len(run.sequence),
             "step": run.step,
         }
+        image = await try_observe(self.observations)
         if isinstance(image, ObservationError):
             metadata["observation_error"] = {"code": image.code, "message": str(image)}
             return ToolOutcome(metadata)

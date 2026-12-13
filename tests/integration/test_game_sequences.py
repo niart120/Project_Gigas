@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
+from gigas.game_io.capture import CaptureSnapshot
 from gigas.game_io.input.models import InputState, InputStep
 from gigas.game_io.observation import Observation
 from gigas.macro.session import Invocation, MacroRequest, MacroSession
@@ -204,34 +205,108 @@ def test_partial_samples_survive_failed_transition_during_slow_capture(
     asyncio.run(scenario())
 
 
+def _macro_with_delayed_encoding(
+    game: Harness, monkeypatch: pytest.MonkeyPatch
+) -> tuple[GameOperations, asyncio.Event, asyncio.Event]:
+    started, resume = asyncio.Event(), asyncio.Event()
+    encode = game.observations._encode
+
+    async def slow_encode(frame: "Frame", resolution: "ObservationResolution") -> Observation:
+        started.set()
+        await resume.wait()
+        return await encode(frame, resolution)
+
+    monkeypatch.setattr(game.observations, "_encode", slow_encode)
+    operations = GameOperations(
+        game.service.start,
+        game.observations,
+        game.recording,
+        dispatch_allowed=lambda: True,
+        macros=Mock(spec=MacroSession),
+        inputs=game.service,
+    )
+    return operations, started, resume
+
+
+def test_macro_poll_does_not_reuse_an_earlier_capture_after_disconnect(
+    game: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        operations, started, resume = _macro_with_delayed_encoding(game, monkeypatch)
+
+        async def drive(_invocation: Invocation, _send: "StateSender") -> None:
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(Invocation, "drive", drive)
+        await game.service.connect(game.device)
+        first = asyncio.create_task(operations.run_macro(MacroRequest("long.py"), wait_s=0))
+        try:
+            async with asyncio.timeout(3):
+                await started.wait()
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+                game.snapshot = CaptureSnapshot(phase="idle", generation=1)
+                assert operations.active
+                identifier = operations.active.identifier
+                progress = await operations.query(identifier, cancel=False)
+                assert progress.image is None
+                assert progress.metadata["status"] == "running"
+                error = progress.metadata["observation_error"]
+                assert isinstance(error, dict)
+                assert error["code"] == "BUSY"
+        finally:
+            resume.set()
+            operations.stop_dispatch()
+            if operations.finishing:
+                await operations.finishing
+            await game.close()
+
+    asyncio.run(scenario())
+
+
+def test_sequence_progress_matches_the_start_of_capture(
+    game: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        encode = game.observations._encode
+
+        async def slow_encode(frame: "Frame", resolution: "ObservationResolution") -> Observation:
+            await game.service.drain_input()
+            return await encode(frame, resolution)
+
+        monkeypatch.setattr(game.observations, "_encode", slow_encode)
+        operations = GameOperations(game.service.start, game.observations, game.recording)
+        await game.service.connect(game.device)
+        try:
+            accepted = operations.dispatch((press(duration=10),))
+            identifier = accepted.metadata["dispatch_id"]
+            assert isinstance(identifier, str)
+            progress = await operations.query(identifier, cancel=False)
+            assert progress.image is not None
+            assert progress.metadata["completed_steps"] == 0
+            assert progress.metadata["step"] == 1
+        finally:
+            if operations.finishing:
+                await operations.finishing
+            await game.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("lost_reply", [False, True])
 def test_macro_finishes_during_progress_encoding(
     game: Harness, monkeypatch: pytest.MonkeyPatch, lost_reply: bool
 ) -> None:
     async def scenario() -> None:
-        started, resume = asyncio.Event(), asyncio.Event()
-        encode = game.observations._encode
-
-        async def slow_encode(frame: "Frame", resolution: "ObservationResolution") -> Observation:
-            started.set()
-            await resume.wait()
-            return await encode(frame, resolution)
+        operations, started, resume = _macro_with_delayed_encoding(game, monkeypatch)
 
         async def drive(invocation: Invocation, send: "StateSender") -> None:
             await started.wait()
             await send(InputState(("A",)))
             invocation.reason = "completed"
 
-        monkeypatch.setattr(game.observations, "_encode", slow_encode)
         monkeypatch.setattr(Invocation, "drive", drive)
-        operations = GameOperations(
-            game.service.start,
-            game.observations,
-            game.recording,
-            dispatch_allowed=lambda: True,
-            macros=Mock(spec=MacroSession),
-            inputs=game.service,
-        )
         await game.service.connect(game.device)
         reply = asyncio.create_task(operations.run_macro(MacroRequest("short.py"), wait_s=0))
         try:
