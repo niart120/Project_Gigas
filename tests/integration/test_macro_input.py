@@ -1,11 +1,14 @@
 import asyncio
 from typing import TYPE_CHECKING, get_args
+from unittest.mock import Mock
 
 import pytest
 
 from gigas.game_io.input.config import PROTOCOLS
 from gigas.game_io.input.models import InputState, InvalidSequenceError, parse_state
+from gigas.macro._process import Worker
 from gigas.macro._sdk import Button, Game
+from gigas.macro.session import Invocation, MacroRequest, MacroSession
 from gigas.services.input import InputService, OperationResult
 from tests.integration.test_input_service import Device, press
 
@@ -112,6 +115,39 @@ def test_invalid_state_preserves_scope_and_exception_unwinds() -> None:
         InputState(("B",)),
         InputState(),
     ]
+
+
+def test_expired_worker_message_cannot_start_another_press(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
+        service, device = InputService(), Device()
+        await service.connect(device)
+        session = Mock(spec=MacroSession)
+        session.project = "project"
+        worker = Mock(spec=Worker)
+        session.ready.return_value = worker
+        loop = asyncio.get_running_loop()
+        clock = loop.time
+        invocation = Invocation(session, MacroRequest("short.py", timeout_s=10))
+
+        async def read() -> tuple[str, object]:
+            if worker.read.await_count == 1:
+                return "input", {"buttons": ["A"]}
+            # Resume from read after the deadline, before the cancellation callback runs.
+            monkeypatch.setattr(loop, "time", lambda: clock() + 11)
+            return "input", {"buttons": ["B"]}
+
+        worker.read.side_effect = read
+        try:
+            admission = service.start_macro(invocation.drive)
+            assert isinstance(admission, tuple)
+            result = await admission[1]
+            assert invocation.reason == "timeout"
+            assert result.neutral == "sent"
+            assert device.calls == ["open", InputState(("A",)), InputState()]
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
 
 
 def test_stop_then_deadline_during_write_releases_after_delivery() -> None:

@@ -121,15 +121,17 @@ class Invocation:
 
     async def drive(self, send: "StateSender") -> None:
         """Run in the input owner's task. Never wait for child teardown on cancellation."""
-        deadline = asyncio.timeout_at(self.started + self.request.timeout_s)
+        expires_at = self.started + self.request.timeout_s
+        deadline = asyncio.timeout_at(expires_at)
         try:
             async with deadline:
                 self.worker = await self.session.ready()
-                await self._serve(self.worker, send)
+                await self._serve(self.worker, send, expires_at)
         except TimeoutError as error:
-            self.reason = "timeout" if deadline.expired() else "ipc_timeout"
+            expired = deadline.expired() or asyncio.get_running_loop().time() >= expires_at
+            self.reason = "timeout" if expired else "ipc_timeout"
             self.error = str(error) or (
-                "実行期限に達しました" if deadline.expired() else "マクロの応答がありません"
+                "実行期限に達しました" if expired else "マクロの応答がありません"
             )
         except OSError as error:
             self.reason = "startup_error" if self.worker is None else "protocol_error"
@@ -138,7 +140,10 @@ class Invocation:
             self.reason = "protocol_error"
             self.error = str(error)
 
-    async def _serve(self, worker: Worker, send: "StateSender") -> None:
+    async def _serve(self, worker: Worker, send: "StateSender", expires_at: float) -> None:
+        loop = asyncio.get_running_loop()
+        if loop.time() >= expires_at:
+            raise TimeoutError
         await worker.reply(
             {
                 "path": self.request.path,
@@ -149,6 +154,9 @@ class Invocation:
         )
         while True:
             kind, value = await worker.read()
+            # A queued read can resume before the overdue timeout callback runs.
+            if loop.time() >= expires_at:
+                raise TimeoutError
             if kind == "result":
                 self.reason = "completed"
                 self.value = value
