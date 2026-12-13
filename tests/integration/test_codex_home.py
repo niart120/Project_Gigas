@@ -6,6 +6,7 @@ import pytest
 from pytestqt.qtbot import QtBot
 
 from gigas.game_io.capture import CaptureReader, CaptureSnapshot
+from gigas.prompts.macro import SKILL_PATH
 from gigas.runtime.codex import launch
 from gigas.runtime.codex.models import ConnectionOptions
 from gigas.services.application import ApplicationServiceThread
@@ -13,6 +14,40 @@ from tests.unit.test_codex_connection import FakePeer
 
 if TYPE_CHECKING:
     from gigas.services.application import ServiceResult
+
+
+def test_skill_install_failure_does_not_block_connection(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    skill = tmp_path / "codex_home" / SKILL_PATH
+    skill.parent.mkdir(parents=True)
+    conflict = skill.parent / "references"
+    conflict.write_text("preserve", encoding="utf-8")
+    monkeypatch.setattr(launch, "StdioTransport", lambda *_args, **_kwargs: FakePeer())
+    service = ApplicationServiceThread(tmp_path, CaptureReader(CaptureSnapshot))
+    warnings: list[str] = []
+    service.macro_unavailable.connect(warnings.append)
+    results: list[ServiceResult] = []
+    service.completed.connect(results.append)
+    service.start()
+    try:
+        service.connect_runtime(ConnectionOptions(tmp_path))
+        qtbot.waitUntil(lambda: bool(results))
+        assert not results[-1].error
+        assert len(warnings) == 1
+        assert str(conflict) in warnings[0]
+        assert conflict.read_text(encoding="utf-8") == "preserve"
+        service.disconnect_runtime()
+        qtbot.waitUntil(lambda: len(results) == 2)
+        conflict.unlink()
+        service.connect_runtime(ConnectionOptions(tmp_path))
+        qtbot.waitUntil(lambda: len(results) == 3)
+        assert not results[-1].error
+        assert skill.is_file()
+        assert len(warnings) == 1
+    finally:
+        service.shutdown()
+        qtbot.waitUntil(lambda: service.wait(0))
 
 
 def test_default_service_uses_app_home_without_touching_development_home(

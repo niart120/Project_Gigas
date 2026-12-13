@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING
 
 from codex_cli_bin import bundled_codex_path, bundled_path_dir
 
-from gigas.prompts.macro import install_skill
 from gigas.runtime.codex._execution_settings import config_overrides
 from gigas.runtime.codex.connection import CodexConnection
 from gigas.runtime.codex.transport import StdioTransport
@@ -48,7 +47,6 @@ def create_connection(
     env: dict[str, str] = {"RUST_LOG": "warn", "LOG_FORMAT": "json"}
     if codex_home is not None:
         codex_home.mkdir(parents=True, exist_ok=True)
-        install_skill(codex_home)
         env["CODEX_HOME"] = str(codex_home)
     path_dir = bundled_path_dir()
     if path_dir is not None:

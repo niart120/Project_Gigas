@@ -73,6 +73,7 @@ class ApplicationServiceThread(QThread):
     management_completed = Signal(object)
     browse_goal_changed = Signal(int, object)
     recording_failed = Signal(str, str, str)
+    macro_unavailable = Signal(str)
     input_changed = Signal(object)
     input_busy_changed = Signal(bool)
     input_ports = Signal(object, str)
@@ -106,6 +107,7 @@ class ApplicationServiceThread(QThread):
             management_completed=self.management_completed.emit,
             browse_goal_changed=self.browse_goal_changed.emit,
             recording_failed=self.recording_failed.emit,
+            macro_unavailable=self.macro_unavailable.emit,
         )
         self._input_apply_task: asyncio.Task[None] | None = None
         self._lock = Lock()

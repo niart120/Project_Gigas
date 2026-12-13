@@ -67,7 +67,9 @@ GUIの`VideoController`はタイマーで状態と最新画像を取り出す。
 
 MCPの`observe`は最新キャッシュを取り出し、`ObservationService`が出力解像度に合わせてPNGへ変換する。`act_and_observe`は、有限の入力列が正常終了してから最新キャッシュを観測する。どちらも観測のたびに映像機器を開き直す構成ではない。
 
-ゲームMCPはGIGASと同じプロセス・サービスループ上で動き、会話の実行資源としてlocalhostのHTTPリスナーを持つ。Codexには接続先と認証ヘッダーを渡し、`observe`、`act_and_observe`、`dispatch`、`poll`、`cancel`を公開する。許可した作業場所では `run_macro` も公開する。呼出しの契約は[ゲームI/O仕様](design/functions/game-io.md)と[MCP仕様](design/interfaces/observation-mcp.md)を参照。
+ゲームMCPはGIGASと同じプロセス・サービスループ上で動き、会話の実行資源としてlocalhostのHTTPリスナーを持つ。Codexには接続先と認証ヘッダーを渡し、`observe`、`act_and_observe`、`dispatch`、`poll`、`cancel`を公開する。許可した作業場所でスキルの配置と実行環境の検査に成功すると `run_macro` も公開する。呼出しの契約は[ゲームI/O仕様](design/functions/game-io.md)と[MCP仕様](design/interfaces/observation-mcp.md)を参照。
+
+[GameOperations](../src/gigas/services/_game_io_tools.py) は接続ごとに固定操作列とマクロの受付、実行IDによる照会・中止、直近の確定結果を管理する。[MacroRun](../src/gigas/services/_macro_run.py) は1回のマクロの入力記録、進捗画像と終了画像の取得、結果の組み立てを担当する。
 
 [マクロ実行管理](../src/gigas/macro/session.py)は会話のMCPと同じ寿命で、MXCの制限下にPython子プロセスを一つ準備する。親子の通信は標準入出力のパイプを使う。親は入力を検査して既存の入力サービスから送出し、観測要求には最新キャッシュのBGR画素を渡す。子はゲーム機器を開かず、1回の関数実行で交代する。権限と停止の範囲は[マクロ仕様](design/interfaces/macros.md)を参照。
 

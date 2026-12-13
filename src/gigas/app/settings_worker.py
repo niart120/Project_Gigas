@@ -2,7 +2,7 @@
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, Slot
@@ -37,7 +37,6 @@ class OperationResult:
 
     settings: Settings | None = None
     error: str = ""
-    unavailable: str = ""
 
 
 class SettingsWorker(QObject):
@@ -74,16 +73,9 @@ class SettingsWorker(QObject):
     def perform(self, operation: str, snapshot: object) -> None:
         """Execute one request and emit exactly one success or failure result."""
         fields = {"operation": operation, "path": str(self._path)}
-        unavailable = []
         try:
             if operation == "load":
                 values = self._io.load(self._path)
-                for pid, folder in values.macros.projects:
-                    try:
-                        probe(folder)
-                    except (OSError, ValueError) as error:
-                        unavailable.append(f"{folder}: {error}")
-                        values = replace(values, macros=values.macros.with_permission(pid, None))
             elif operation == "save" and isinstance(snapshot, Settings):
                 for pid, folder in snapshot.macros.projects:
                     if not self._saved.macros.allows(pid, folder):
@@ -112,6 +104,4 @@ class SettingsWorker(QObject):
                 "Settings operation completed", extra={**fields, "event": "settings.completed"}
             )
             self._saved = values
-            self.completed.emit(
-                OperationResult(settings=values, unavailable="\n".join(unavailable))
-            )
+            self.completed.emit(OperationResult(settings=values))

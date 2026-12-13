@@ -1,6 +1,7 @@
 """Own a conversation's workspace, recording and MCP endpoint on one loop."""
 
 import asyncio
+import logging
 from functools import partial
 from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING
@@ -9,7 +10,7 @@ from gigas.game_io.observation import ObservationError
 from gigas.macro._mxc import probe
 from gigas.macro.session import MacroSession
 from gigas.mcp.game_io import TOOL_TIMEOUT_SECONDS, GameIoMcpServer
-from gigas.prompts.macro import SKILL_PATH
+from gigas.prompts.macro import SKILL_PATH, install_skill
 from gigas.runtime.codex.models import ThreadConfiguration
 from gigas.services._game_io_tools import GameOperations, act_and_observe
 from gigas.services._workspaces import _require_directory, resolve_workspace
@@ -40,10 +41,13 @@ class ConversationResources:
         data_root: "Path",
         reader: "CaptureReader",
         failed: "Callable[[str, str, str], None]",
+        macro_unavailable: "Callable[[str], None] | None" = None,
     ) -> None:
         """Retain dependencies without opening directories or an HTTP listener."""
         self.inputs: InputService | None = None
         self.macro_settings = MacroSettings()
+        self._macro_unavailable = macro_unavailable or logging.getLogger(__name__).warning
+        self._skill_available = False
         self._macros: MacroSession | None = None
         self._data_root = data_root
         self._reader = reader
@@ -125,13 +129,33 @@ class ConversationResources:
             self.report_failure(error)
             raise
 
+    async def prepare_macro_skill(self) -> None:
+        """Refresh the bundled skill before connecting, retrying on every reconnect."""
+        home = self._data_root / "codex_home"
+        try:
+            await asyncio.to_thread(install_skill, home)
+        except OSError as error:
+            self._skill_available = False
+            path = error.filename2 or error.filename or (home / SKILL_PATH).parent
+            self._macro_unavailable(
+                f"gigas-macro の配置に失敗しました。\n{path}\n{error.strerror or error}"
+            )
+        else:
+            self._skill_available = True
+
     async def _prepare_endpoint(
         self, cwd: "Path", start_input: "InputStart", *, project_id: str | None
     ) -> ThreadConfiguration:
         if self._mcp is None:
-            if self.macro_settings.allows(project_id, cwd):
-                await asyncio.to_thread(probe, cwd)
-                self._macros = MacroSession(cwd)
+            if self._skill_available and self.macro_settings.allows(project_id, cwd):
+                try:
+                    await asyncio.to_thread(probe, cwd)
+                except (OSError, ValueError) as error:
+                    self._macro_unavailable(
+                        f"マクロの実行条件を確認できませんでした。\n{cwd}\n{error}"
+                    )
+                else:
+                    self._macros = MacroSession(cwd)
             self._mcp = GameIoMcpServer(
                 self._observe,
                 partial(self._act, start_input=start_input),

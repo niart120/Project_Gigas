@@ -173,6 +173,7 @@ class ApplicationShell(QObject):
         self.service.completed.connect(self._render)
         self.service.project_completed.connect(self._project_complete)
         self.service.recording_failed.connect(self._recording_failed)
+        self.service.macro_unavailable.connect(self._macro_unavailable)
         self.service.input_ports.connect(self._input_ports_received)
         self.service.input_changed.connect(self._input_changed)
         self.service.manual_changed.connect(self._manual_changed)
@@ -471,6 +472,18 @@ class ApplicationShell(QObject):
             self._resolve_close()
         self._render()
 
+    @Slot(str)
+    def _macro_unavailable(self, details: str) -> None:
+        self.window.notifications.publish(
+            Notice(
+                "codex",
+                "Pythonマクロを利用できません",
+                "許可設定は維持されます。詳細のフォルダーとアクセス権を確認し、"
+                "Codexに再接続してください。",
+                details,
+            )
+        )
+
     @Slot(str, str, str)
     def _recording_failed(self, identifier: str, path: str, reason: str) -> None:
         self.window.notifications.publish(
@@ -706,15 +719,6 @@ class ApplicationShell(QObject):
             self._project_pending = False
         if result.settings is not None:
             self._apply_saved(request, result.settings)
-            if result.unavailable:
-                self.window.notifications.publish(
-                    Notice(
-                        "settings",
-                        "マクロを無効にしました",
-                        "実行条件を確認できません。詳細を確認してプロジェクト編集から再度許可してください。",
-                        result.unavailable,
-                    )
-                )
             if request.snapshot is None and result.settings.codex_auto_connect:
                 self.connect_codex()
         else:

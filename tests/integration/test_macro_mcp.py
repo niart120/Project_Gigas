@@ -37,6 +37,46 @@ def project(tmp_path: "Path") -> "Path":
     return project
 
 
+@pytest.mark.parametrize("failure", ["probe", "install_skill"])
+def test_unavailable_macro_keeps_normal_tools_and_retries_on_reconnect(
+    tmp_path: "Path", project: "Path", monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    def unavailable(_folder: "Path") -> bytes:
+        raise OSError
+
+    async def scenario() -> None:
+        game = Harness(GameIoRecordWriter.create(tmp_path / "game"))
+        warnings: list[str] = []
+        resources = ConversationResources(tmp_path, game.reader, lambda *_: None, warnings.append)
+        resources.set_macros(MacroSettings().with_permission("p", project))
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(f"gigas.services._conversation_resources.{failure}", unavailable)
+                await resources.prepare_macro_skill()
+                config = await resources.prepare_existing(
+                    project, game.service.start, project_id="p"
+                )
+                assert not config.macros
+                assert len(warnings) == 1
+                assert resources._mcp
+                await resources.bind_records("thread")
+                server = resources._mcp
+                async with client_for(server) as client:
+                    await initialize(client, server.url)
+                    _, images = await call(client, server.url, "observe")
+                    assert len(images) == 1
+            await resources.close()
+            await resources.prepare_macro_skill()
+            config = await resources.prepare_existing(project, game.service.start, project_id="p")
+            assert config.macros
+        finally:
+            await resources.close()
+            await game.close()
+            game.writer.close()
+
+    asyncio.run(scenario())
+
+
 def test_turn_release_during_pending_poll(tmp_path: "Path", project: "Path") -> None:
     (project / "play.py").write_text(
         "def run(game):\n    print('start')\n    game.observe()\n"
@@ -48,6 +88,7 @@ def test_turn_release_during_pending_poll(tmp_path: "Path", project: "Path") -> 
         game = Harness(GameIoRecordWriter.create(tmp_path / "game"))
         resources = ConversationResources(tmp_path, game.reader, lambda *_: None)
         resources.inputs = game.service
+        await resources.prepare_macro_skill()
         resources.dispatch_allowed = lambda: True
         resources.set_macros(MacroSettings().with_permission("p", project))
         await game.service.connect(game.device)
@@ -167,6 +208,7 @@ def test_goal_turn_boundary_releases_macro_before_continuation(
         await chat.inputs.connect(device)
         try:
             await chat.selection.new(peer.project.id, release=chat.resources.close)
+            await chat.resources.prepare_macro_skill()
             chat.resources.set_macros(MacroSettings().with_permission(peer.project.id, project))
             async with asyncio.timeout(10):
                 starting = asyncio.create_task(chat.execution.set_goal("続行"))
