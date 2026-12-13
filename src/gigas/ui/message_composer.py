@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
-    QLabel,
     QPushButton,
     QSizePolicy,
     QStyle,
@@ -134,8 +133,6 @@ class MessageComposer(QFrame):
         self.goal_mode.setCheckable(True)
         self.goal_mode.setAccessibleName("目標として送信")
         actions.addWidget(self.goal_mode)
-        self.macro_status = QLabel("マクロ OFF", self)
-        layout.insertWidget(0, self.macro_status)
         actions.addStretch()
         self.model_button = _ModelButton(self)
         self.model_button.setFlat(True)

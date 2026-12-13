@@ -153,7 +153,6 @@ def test_macro_consent_is_saved_before_submission(
             )
         )
         group = shell.window.sidebar._groups["project-1"]
-        panel = shell.window.connection
         group.edit_action.trigger()
         qtbot.waitUntil(lambda: shell.projects.editor is not None)
         editor = shell.projects.editor
@@ -172,7 +171,6 @@ def test_macro_consent_is_saved_before_submission(
         editor.save_button.click()
         qtbot.waitUntil(lambda: shell.baseline.macros.allows("project-1", root))
         assert load_settings(path).macros.allows("project-1", root)
-        assert panel.composer.macro_status.text() == "マクロ ON"
         qtbot.waitUntil(lambda: shell.conversations.can_switch)
         group.edit_action.trigger()
         qtbot.waitUntil(lambda: shell.projects.editor is not editor)
@@ -189,7 +187,6 @@ def test_macro_consent_is_saved_before_submission(
             patch.setattr(shell._worker, "_io", SettingsIO(save=fail_save))
             reopened.save_button.click()
             qtbot.waitUntil(lambda: bool(shell.error))
-            assert panel.composer.macro_status.text() == "マクロ ON"
             assert load_settings(path).macros.allows("project-1", root)
         group.edit_action.trigger()
         qtbot.waitUntil(lambda: shell.projects.editor is not reopened)
@@ -200,6 +197,10 @@ def test_macro_consent_is_saved_before_submission(
         retry.save_button.click()
         qtbot.waitUntil(lambda: not shell.baseline.macros.projects)
         assert not load_settings(path).macros.projects
-        assert panel.composer.macro_status.text() == "マクロ OFF"
+        qtbot.waitUntil(lambda: shell.conversations.can_switch)
+        group.edit_action.trigger()
+        qtbot.waitUntil(lambda: shell.projects.editor is not retry)
+        assert shell.projects.editor
+        assert not shell.projects.editor.macros.isChecked()
     finally:
         close(qtbot, shell)

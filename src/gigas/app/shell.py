@@ -661,6 +661,7 @@ class ApplicationShell(QObject):
         permissions_changed = self.baseline.macros.projects != settings.macros.projects
         self.baseline = settings
         self.archives.auto_archive_days = settings.auto_archive_days
+        self.projects.macros = settings.macros
         self.ready = True
         if self.dialog is not None and self.dialog.isVisible():
             draft = self.dialog.values()
@@ -674,7 +675,6 @@ class ApplicationShell(QObject):
         self.video.set_preview_fps(settings.preview_fps)
         self.service.set_observation_resolution(settings.observation_resolution)
         self.service.set_macros(settings.macros)
-        self.conversations.set_macros(settings.macros)
         self.service.set_execution_settings(_execution_settings(settings))
         self.window.video.view.set_letterbox(settings.preview_letterbox)
         self.window.connection.transcript.set_reasoning_visible(settings.show_reasoning)

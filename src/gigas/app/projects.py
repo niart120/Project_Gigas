@@ -9,6 +9,7 @@ from gigas.runtime.codex.models import SessionStatus
 from gigas.services.application import ServiceEvent
 from gigas.services.conversations import ManagementResult
 from gigas.services.projects import ProjectDeleted, ProjectDetails, ProjectFolderStatus
+from gigas.storage.settings import MacroSettings
 from gigas.ui.notifications import Notice
 from gigas.ui.project_dialog import ProjectEditDialog, project_delete_confirmation
 
@@ -44,6 +45,7 @@ class ProjectController(QObject):
         self.window = window
         self.service = service
         self.conversations = conversations
+        self.macros = MacroSettings()
         self.editor: ProjectEditDialog | None = None
         self.confirmation: QMessageBox | None = None
         self._intent: tuple[int, str, str] | None = None
@@ -88,7 +90,7 @@ class ProjectController(QObject):
 
     def _show_editor(self, project: "ProjectInfo") -> None:
         editor = ProjectEditDialog(project, self.window)
-        allowed = self.conversations.macros.allows(project.id, project.root)
+        allowed = self.macros.allows(project.id, project.root)
         editor.macros.setChecked(allowed)
         self.editor = editor
         generation = self.conversations.generation
