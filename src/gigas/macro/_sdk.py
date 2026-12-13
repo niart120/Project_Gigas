@@ -147,13 +147,13 @@ class Game:
     def press(
         self,
         buttons: Buttons = None,
-        duration_ms: int = 0,
+        duration_ms: int = 100,
         *,
         left_stick: Pair = None,
         right_stick: Pair = None,
         touch: Pair = None,
     ) -> None:
-        """Temporarily add inputs for a positive integer duration in milliseconds."""
+        """Add inputs for 100 ms by default, then restore the prior state without waiting."""
         _duration(duration_ms)
         if (
             not buttons

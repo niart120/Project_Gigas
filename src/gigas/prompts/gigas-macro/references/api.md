@@ -39,12 +39,12 @@ type Pair = tuple[int, int] | None
 
 ## Game.press
 
-指定時間だけ入力を追加し、時間が経過したら外側の保持状態に戻す。
+指定時間だけ入力を追加し、時間が経過したら外側の保持状態に戻す。解除後の待機はない。次の操作まで間隔を空けるには、続けて `game.wait()` を呼ぶ。
 
 ```python
 game.press(
     buttons: Buttons = None,
-    duration_ms: int = 0,
+    duration_ms: int = 100,
     *,
     left_stick: Pair = None,
     right_stick: Pair = None,
@@ -54,7 +54,7 @@ game.press(
 
 **引数**
 
-`duration_ms` は正の整数ミリ秒。シグネチャ上の既定値は `0` だが、実行時は指定が必要。スティックだけを倒す場合やタッチだけを行う場合は、`buttons` を省略し、`duration_ms` をキーワードで渡す。入力せずに時間だけ待つ場合は `game.wait()` を使う。
+`duration_ms` は正の整数で指定し、省略すると 100 ミリ秒になる。スティックやタッチだけを操作する場合は `buttons` を省略できる。その場合、時間を変更するには `duration_ms` をキーワードで渡す。
 
 **戻り値**
 
@@ -67,11 +67,11 @@ game.press(
 **使用例**
 
 ```python
-game.press("A", 100)
+game.press("A")
 game.press(["B", "RIGHT"], 200)
 game.press("A", duration_ms=300, left_stick=(100, 0))
 game.press(left_stick=(100, 0), duration_ms=500)
-game.press(touch=(160, 120), duration_ms=100)
+game.press(touch=(160, 120))
 ```
 
 ## Game.wait

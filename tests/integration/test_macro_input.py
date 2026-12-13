@@ -12,6 +12,25 @@ if TYPE_CHECKING:
     from gigas.services.input import StateSender
 
 
+@pytest.mark.parametrize(
+    ("buttons", "touch", "expected"),
+    [("A", None, InputState(("A",))), (None, (160, 120), InputState(touch=(160, 120)))],
+)
+def test_press_defaults_to_100_ms_without_release_delay(
+    monkeypatch: pytest.MonkeyPatch,
+    buttons: str | None,
+    touch: tuple[int, int] | None,
+    expected: InputState,
+) -> None:
+    events: list[InputState | float] = []
+    game = Game(lambda value: events.append(parse_state(value)))
+    monkeypatch.setattr("gigas.macro._sdk.time.sleep", events.append)
+
+    game.press(buttons, touch=touch)
+
+    assert events == [expected, 0.1, InputState()]
+
+
 def test_hold_changes_direction_without_releasing_outer_scope() -> None:
     sent: list[InputState] = []
 
@@ -56,6 +75,8 @@ def test_invalid_state_preserves_scope_and_exception_unwinds() -> None:
                 nested.set(right_stick=(101, 0))
             with pytest.raises(ValueError, match="ミリ秒"):
                 game.press("A", True)
+            with pytest.raises(ValueError, match="ミリ秒"):
+                game.press("A", 0)
             raise LookupError
     assert sent == [
         InputState(("A",)),
