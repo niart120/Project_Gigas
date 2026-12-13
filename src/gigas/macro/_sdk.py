@@ -1,0 +1,150 @@
+"""Synchronous macro API loaded inside the isolated Python process."""
+
+import time
+from contextlib import contextmanager
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
+
+type Buttons = str | list[str] | None
+type Pair = tuple[int, int] | None
+type _State = dict[str, object]
+
+
+def _state(buttons: Buttons, left: Pair, right: Pair, touch: Pair) -> _State:
+    names = [] if buttons is None else [buttons] if isinstance(buttons, str) else buttons
+    if (
+        not isinstance(names, list)
+        or not all(isinstance(b, str) for b in names)
+        or len(set(names)) != len(names)
+    ):
+        message = "ボタン名または重複のないボタン名のリストが必要です"
+        raise ValueError(message)
+    result: _State = {"buttons": list(names)}
+    for key, pair in (("left_stick", left), ("right_stick", right), ("touch", touch)):
+        if pair is not None:
+            if (
+                not isinstance(pair, tuple)
+                or len(pair) != 2
+                or any(type(i) is not int for i in pair)
+            ):
+                message = f"{key} には整数の組 (x, y) が必要です"
+                raise ValueError(message)
+            result[key] = {"x": pair[0], "y": pair[1]}
+    return result
+
+
+def _duration(ms: int) -> None:
+    if type(ms) is not int or ms <= 0:
+        message = "時間は正の整数ミリ秒で指定してください"
+        raise ValueError(message)
+
+
+class Held:
+    """One active input scope."""
+
+    def __init__(self, game: "Game") -> None:
+        self._game = game
+
+    def set(
+        self,
+        buttons: Buttons = None,
+        *,
+        left_stick: Pair = None,
+        right_stick: Pair = None,
+        touch: Pair = None,
+    ) -> None:
+        """Replace only this scope's inputs, with no intervening release.
+
+        Raises:
+            RuntimeError: This scope has ended.
+            ValueError: The combined state would be invalid. No change is applied.
+        """
+        if self not in self._game._layers:
+            message = "保持範囲を抜けた後です"
+            raise RuntimeError(message)
+        self._game._change(self, _state(buttons, left_stick, right_stick, touch))
+
+
+class Game:
+    """Input interface supplied to the macro's entry point."""
+
+    def __init__(self, send: "Callable[[_State],None]") -> None:
+        self._send = send
+        self._layers: dict[Held, _State] = {}
+        self._last: _State = {"buttons": []}
+
+    def _change(self, held: Held, value: _State | None) -> None:
+        layers = self._layers.copy()
+        if value is None:
+            del layers[held]
+        else:
+            layers[held] = value
+        buttons: dict[str, None] = {}
+        combined: _State = {}
+        for layer in layers.values():
+            for name, axes in layer.items():
+                if name == "buttons" and isinstance(axes, list):
+                    buttons.update(dict.fromkeys(axes))
+                elif name in combined:
+                    message = f"{name} は同時に指定できません"
+                    raise ValueError(message)
+                else:
+                    combined[name] = axes
+        combined["buttons"] = list(buttons)
+        if combined != self._last:
+            self._send(combined)
+            self._last = combined
+        self._layers = layers
+
+    @contextmanager
+    def hold(
+        self,
+        buttons: Buttons = None,
+        *,
+        left_stick: Pair = None,
+        right_stick: Pair = None,
+        touch: Pair = None,
+    ) -> "Generator[Held]":
+        """Keep inputs active until the scope exits, including exceptional exits.
+
+        Yields:
+            A scope whose set() updates only its own inputs.
+        """
+        held = Held(self)
+        self._change(held, _state(buttons, left_stick, right_stick, touch))
+        try:
+            yield held
+        finally:
+            self._change(held, None)
+
+    def press(
+        self,
+        buttons: Buttons = None,
+        duration_ms: int = 0,
+        *,
+        left_stick: Pair = None,
+        right_stick: Pair = None,
+        touch: Pair = None,
+    ) -> None:
+        """Temporarily add inputs for a positive integer duration in milliseconds."""
+        _duration(duration_ms)
+        if (
+            not buttons
+            and left_stick in (None, (0, 0))
+            and right_stick in (None, (0, 0))
+            and touch is None
+        ):
+            message = "押下する入力が必要です"
+            raise ValueError(message)
+        with self.hold(buttons, left_stick=left_stick, right_stick=right_stick, touch=touch):
+            self.wait(duration_ms)
+
+    def wait(self, duration_ms: int) -> None:
+        """Wait for a positive integer number of milliseconds without changing input."""
+        _duration(duration_ms)
+        while duration_ms:
+            chunk = min(duration_ms, 3_600_000)
+            time.sleep(chunk / 1000)
+            duration_ms -= chunk

@@ -13,7 +13,11 @@ from gigas.game_io.input.serial import SerialInput, SerialPort, list_serial_port
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine
+    from collections.abc import Awaitable, Callable, Coroutine
+
+    type StateSender = Callable[[InputState], Awaitable[None]]
+    type MacroDriver = Callable[[StateSender], Awaitable[None]]
+    type InputTrace = Callable[[InputState, bool], None]
 
     from gigas.game_io.input.config import InputProtocol, SerialConfig
 
@@ -458,10 +462,34 @@ class InputService:
             cancellation, cancel that captured task once and join its cleanup.
             A task cancelled before it starts has no input result or side effects.
         """
+        return self._start(sequence, progress, None, None)
+
+    def start_macro(
+        self, drive: "MacroDriver", trace: "InputTrace | None" = None
+    ) -> tuple[str, asyncio.Task[OperationResult]] | OperationResult:
+        """Reserve the device synchronously until the macro and release finish.
+
+        Args:
+            drive: Trusted parent loop. Await each send in this task. Only invalid
+                states are recoverable. Propagate transport errors and cancellation.
+            trace: Nonblocking observer of each transport attempt including recovery.
+
+        Returns:
+            The operation ID and task, or an immediate rejection without queuing.
+        """
+        return self._start((), None, drive, trace)
+
+    def _start(
+        self,
+        sequence: tuple[InputStep, ...],
+        progress: "Callable[[int],None]|None",
+        drive: "MacroDriver|None",
+        trace: "InputTrace|None",
+    ) -> tuple[str, asyncio.Task[OperationResult]] | OperationResult:
         device = self._device
         if self.changing:
             return OperationResult("BUSY", message="入力接続の切替中です")
-        if not self._available or device is None:
+        if self._closing or not self._available or device is None:
             return OperationResult("INPUT_DISABLED", message="入力機器を使用できません")
         if self._manual is not None or self.busy:
             return OperationResult("BUSY", message="入力操作を実行中です")
@@ -471,7 +499,9 @@ class InputService:
         except InvalidSequenceError as error:
             return OperationResult("INVALID_SEQUENCE", message=str(error))
         operation_id = f"operation-{uuid4()}"
-        task = asyncio.create_task(self._execute(sequence, device, operation_id, progress))
+        task = asyncio.create_task(
+            self._execute(sequence, device, operation_id, progress, drive, trace)
+        )
         self._operation = task
         task.add_done_callback(self._release_operation)
         if self._on_busy_changed is not None:
@@ -569,42 +599,72 @@ class InputService:
         device: InputDevice,
         operation_id: str,
         progress: "Callable[[int], None] | None",
+        drive: "MacroDriver|None",
+        trace: "InputTrace|None",
     ) -> OperationResult:
         result = OperationResult("OK", "input", operation_id)
         neutral = InputState()
         held = neutral
         neutral_attempted = False
         transport_failed = False
+
+        async def transmit(state: InputState) -> bool:
+            sent = False
+            try:
+                cancelled = await _settle_io(device.send(state))
+                sent = True
+                return cancelled
+            finally:
+                if trace is not None:
+                    try:
+                        trace(state, sent)
+                    except Exception:
+                        logger.exception("Input trace failed")
+
+        async def send(state: InputState) -> None:
+            nonlocal result, held, neutral_attempted, transport_failed
+            if drive is not None:
+                if (
+                    self._operation is None
+                    or self._operation is not asyncio.current_task()
+                    or self._operation.cancelling()
+                    or transport_failed
+                ):
+                    raise asyncio.CancelledError
+                validate_state(state, device.protocol)
+            if state == held:
+                return
+            neutral_attempted = state == neutral
+            if neutral_attempted:
+                result = replace(result, phase="neutral")
+            else:
+                result = replace(result, phase="input", input_sent="unknown", neutral="unconfirmed")
+            try:
+                cancelled = await transmit(state)
+            except Exception:
+                transport_failed = True
+                raise
+            held = state
+            result = (
+                replace(result, neutral="sent")
+                if neutral_attempted
+                else replace(result, input_sent="sent")
+            )
+            if cancelled:
+                raise asyncio.CancelledError
+
         try:
+            if drive is not None:
+                await drive(send)
             for step in sequence:
-                if step.state != held:
-                    neutral_attempted = step.kind == "wait"
-                    if neutral_attempted:
-                        result = replace(result, phase="neutral")
-                    else:
-                        result = replace(
-                            result, phase="input", input_sent="unknown", neutral="unconfirmed"
-                        )
-                    cancelled = await _settle_io(device.send(step.state))
-                    held = step.state
-                    if neutral_attempted:
-                        result = replace(result, neutral="sent")
-                    else:
-                        result = replace(result, input_sent="sent")
-                    if cancelled:
-                        raise asyncio.CancelledError  # noqa: TRY301
+                await send(step.state)
                 result = replace(result, phase="input")
                 await _wait(step.duration_ms)
                 result = replace(result, completed_steps=result.completed_steps + 1)
                 if progress is not None:
                     progress(result.completed_steps)
             if result.neutral == "unconfirmed":
-                neutral_attempted = True
-                result = replace(result, phase="neutral")
-                cancelled = await _settle_io(device.send(neutral))
-                result = replace(result, neutral="sent")
-                if cancelled:
-                    raise asyncio.CancelledError  # noqa: TRY301
+                await send(neutral)
             result = replace(result, phase="")
         except asyncio.CancelledError:
             result = replace(
@@ -620,11 +680,14 @@ class InputService:
                     "phase": result.phase,
                 },
             )
-            transport_failed = True
-            result = replace(result, code="DEVICE_UNAVAILABLE", message=str(error))
+            result = replace(
+                result,
+                code="DEVICE_UNAVAILABLE" if transport_failed else "MACRO_ERROR",
+                message=str(error),
+            )
         if result.neutral == "unconfirmed" and not neutral_attempted:
             try:
-                await _settle_io(device.send(InputState()))
+                await transmit(InputState())
                 result = replace(result, neutral="sent")
             except OSError as error:
                 logger.exception(
