@@ -26,7 +26,7 @@ def select(game, *, count):
 run_macro(path="macros/menu.py", entrypoint="select", args={"count": 2}, wait_s=2)
 ```
 
-同梱の [press_if_match.py](../examples/press_if_match.py) を `macros/` にコピーした場合の呼び出し例。マクロ解像度で左上が `(120, 80)` の領域を切り出し、プロジェクト内の `templates/prompt.png` に保存しておく。照合範囲の幅と高さはこの画像から決まる。
+同梱の[テンプレート照合によるボタン入力](../examples/press_if_match.py)を `macros/` にコピーした場合の呼び出し例。マクロ解像度で左上が `(120, 80)` の領域を切り出し、プロジェクト内の `templates/prompt.png` に保存しておく。照合範囲の幅と高さはこの画像から決まる。
 
 ```python
 run_macro(
