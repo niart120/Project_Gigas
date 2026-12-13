@@ -30,7 +30,8 @@ if TYPE_CHECKING:
 
     from gigas.game_io.input.models import InputStep
     from gigas.game_io.observation import Observation
-    from gigas.services._game_io_tools import GameOperations, ToolOutcome
+    from gigas.services._game_io_result import ToolOutcome
+    from gigas.services._game_io_tools import GameOperations
 
 
 TOOL_TIMEOUT_SECONDS = 300

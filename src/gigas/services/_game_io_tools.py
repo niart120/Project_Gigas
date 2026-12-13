@@ -5,14 +5,15 @@ from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
 from gigas.game_io.observation import ObservationError
-from gigas.macro.session import Invocation
+from gigas.services._game_io_result import Sample, ToolOutcome, try_observe
+from gigas.services._macro_run import MacroRun
 from gigas.services.input import OperationResult
-from gigas.storage.input_events import MacroEvent, OperationFinished, OperationStarted
+from gigas.storage.input_events import OperationFinished, OperationStarted
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from gigas.game_io.input.models import InputState, InputStep
+    from gigas.game_io.input.models import InputStep
     from gigas.game_io.observation import Observation, ObservationResolution
     from gigas.macro.session import MacroRequest, MacroSession
     from gigas.services.input import InputService
@@ -61,41 +62,16 @@ async def act_and_observe(
 
 
 @dataclass(slots=True)
-class Sample:
-    offset_ms: int
-    step: int | None = None
-    image: "Observation | None" = None
-
-    def metadata(self) -> dict[str, object]:
-        return {
-            "offset_ms": self.offset_ms,
-            "step": self.step,
-            "observation_id": self.image.observation_id if self.image else None,
-            "captured_at": self.image.captured_at.isoformat() if self.image else None,
-        }
-
-
-@dataclass(slots=True)
 class Run:
     sequence: "tuple[InputStep, ...]"
     identifier: str
     input_task: asyncio.Task[OperationResult]
-    macro: Invocation | None = None
     completed: int = 0
     samples: list[Sample] = field(default_factory=list)
 
     @property
     def step(self) -> int | None:
         return self.completed + 1 if self.completed < len(self.sequence) else None
-
-
-async def _try_observe(observations: "ObservationService") -> "Observation | ObservationError":
-    try:
-        return await observations.observe()
-    except ObservationError as error:
-        return error
-    except Exception as error:  # noqa: BLE001 -- keep input facts on encoder failure.
-        return ObservationError("OBSERVATION_ENCODING_ERROR", str(error))
 
 
 async def _sample(
@@ -109,7 +85,7 @@ async def _sample(
         if run.input_task.done():
             return
         slot.step = run.step
-        observation = await _try_observe(observations)
+        observation = await try_observe(observations)
         if not isinstance(observation, ObservationError):
             slot.image = observation
 
@@ -174,7 +150,7 @@ async def _finish(
             await asyncio.shield(sampler)
         if result.code == "OK" or (dispatched and result.code == "INTERRUPTED"):
             try:
-                captured = await _try_observe(observations)
+                captured = await try_observe(observations)
                 if isinstance(captured, ObservationError):
                     observation_error = captured
                 else:
@@ -208,22 +184,6 @@ async def _finish(
         )
 
 
-@dataclass(slots=True)
-class ToolOutcome:
-    metadata: dict[str, object]
-    image: "Observation | None" = None
-    samples: tuple[Sample, ...] = ()
-    error: bool = False
-    pending: dict[str, object] = field(default_factory=dict)
-
-    def deliver(self) -> "ToolOutcome":
-        if not self.pending:
-            return self
-        result = ToolOutcome(self.metadata | self.pending, self.image, self.samples, self.error)
-        self.pending.clear()
-        return result
-
-
 class GameOperations:
     """Own dispatched input and its last completed result for one connection."""
 
@@ -245,7 +205,7 @@ class GameOperations:
         self.start = start
         self.observations = observations
         self.recording = recording
-        self.active: Run | None = None
+        self.active: Run | MacroRun | None = None
         self.finishing: asyncio.Task[ToolOutcome] | None = None
         self.last: ToolOutcome | None = None
 
@@ -289,81 +249,19 @@ class GameOperations:
             return ToolOutcome({"code": "INPUT_DISABLED"}, error=True)
         if self.active is not None:
             return ToolOutcome({"code": "BUSY"}, error=True)
-        macro = Invocation(
-            self.macros,
+        run = MacroRun.start(
             request,
-            latest=self.observations.latest,
-            resolution=self.macro_resolution or self.observations.resolution,
+            self.macros,
+            self.inputs,
+            self.observations,
+            self.recording,
+            self.macro_resolution,
         )
-
-        def trace(state: "InputState", sent: bool) -> None:
-            run.completed += 1
-            if request.debug:
-                self.recording.submit_input(
-                    MacroEvent(run.identifier, "input", {"state": asdict(state), "sent": sent})
-                )
-
-        accepted = self.inputs.start_macro(macro.drive, trace)
-        if isinstance(accepted, OperationResult):
-            return ToolOutcome(asdict(accepted), error=True)
-        run = Run((), *accepted, macro=macro)
-        self.recording.submit_input(MacroEvent(run.identifier, "started", asdict(request)))
+        if isinstance(run, ToolOutcome):
+            return run
         self.active = run
         self.finishing = asyncio.create_task(self._dispatched(run))
         return await self.query(run.identifier, cancel=False, wait_s=wait_s)
-
-    async def _macro_result(self, run: Run, macro: Invocation) -> ToolOutcome:
-        try:
-            result = await asyncio.shield(run.input_task)
-        except asyncio.CancelledError:
-            if not run.input_task.cancelled():
-                raise
-            result = OperationResult("INTERRUPTED", interrupted=True)
-        elapsed_ms = round((asyncio.get_running_loop().time() - macro.started) * 1000)
-        if result.code not in {"OK", "INTERRUPTED"} and macro.reason == "interrupted":
-            macro.reason = "input_error" if result.code == "DEVICE_UNAVAILABLE" else "runtime_error"
-        try:
-            await macro.finish()
-        except Exception as error:  # noqa: BLE001 -- retain release result on cleanup failure.
-            macro.reason = "cleanup_error"
-            macro.error = str(error)
-        image = await _try_observe(self.observations)
-        failed = result.code not in {"OK", "INTERRUPTED"} or macro.reason not in {
-            "completed",
-            "interrupted",
-        }
-        metadata = asdict(result)
-        metadata.pop("operation_id")
-        metadata.update(
-            dispatch_id=run.identifier,
-            kind="macro",
-            path=macro.request.path,
-            reason=macro.reason,
-            elapsed_ms=elapsed_ms,
-            inputs=run.completed,
-            value=macro.value,
-            observations=macro.observations,
-            observation_failures=macro.observation_failures,
-            status="failed" if failed else result.status,
-        )
-        if result.code == "OK" and failed:
-            metadata["code"] = "MACRO_" + macro.reason.upper()
-        if macro.error:
-            metadata["traceback" if macro.reason == "exception" else "error"] = macro.error
-        if isinstance(image, ObservationError):
-            metadata["observation_error"] = {"code": image.code, "message": str(image)}
-            image = None
-        self.recording.submit_input(
-            MacroEvent(
-                run.identifier,
-                "finished",
-                {
-                    **metadata,
-                    "observation_id": image.observation_id if image else None,
-                },
-            )
-        )
-        return ToolOutcome(metadata, image, error=failed, pending=macro.output())
 
     async def _result(
         self, run: Run, *, interval: int | None = None, dispatched: bool = False
@@ -388,11 +286,11 @@ class GameOperations:
             error=failed or (not dispatched and result.code != "OK"),
         )
 
-    async def _dispatched(self, run: Run) -> ToolOutcome:
+    async def _dispatched(self, run: Run | MacroRun) -> ToolOutcome:
         try:
             self.last = (
-                await self._macro_result(run, run.macro)
-                if run.macro
+                await run.finish()
+                if isinstance(run, MacroRun)
                 else await self._result(run, dispatched=True)
             )
             return self.last
@@ -421,10 +319,10 @@ class GameOperations:
             current: dict[str, object] = {
                 "status": "running",
                 "dispatch_id": run.identifier,
-                "kind": "macro" if run.macro else "sequence",
+                "kind": "macro" if isinstance(run, MacroRun) else "sequence",
             }
-            if run.macro:
-                current["path"] = run.macro.request.path
+            if isinstance(run, MacroRun):
+                current["path"] = run.invocation.request.path
             return ToolOutcome(current)
         if run is None or run.identifier != identifier:
             if self.last and self.last.metadata["dispatch_id"] == identifier:
@@ -438,35 +336,18 @@ class GameOperations:
             self.stop_dispatch()
         elif wait_s:
             await asyncio.wait({finishing}, timeout=wait_s)
-        if cancel or finishing.done() or (run.input_task.done() and not run.macro):
+        if cancel or finishing.done() or (run.input_task.done() and isinstance(run, Run)):
             return (await asyncio.shield(finishing)).deliver()
-        metadata: dict[str, object] = {"dispatch_id": identifier, "status": "running"}
-        image = await _try_observe(self.observations)
-        if run.macro:
-            if finishing.done():
-                return finishing.result().deliver()
-            if not isinstance(image, ObservationError):
-                self.recording.submit_input(
-                    MacroEvent(
-                        identifier,
-                        "observation",
-                        {
-                            "observation_id": image.observation_id,
-                            "captured_at": image.captured_at.isoformat(),
-                        },
-                    )
-                )
-            metadata.update(
-                kind="macro",
-                inputs=run.completed,
-                path=run.macro.request.path,
-                observations=run.macro.observations,
-                **run.macro.output(),
-            )
-        else:
-            metadata.update(
-                completed_steps=run.completed, total_steps=len(run.sequence), step=run.step
-            )
+        if isinstance(run, MacroRun):
+            return await run.progress()
+        image = await try_observe(self.observations)
+        metadata: dict[str, object] = {
+            "dispatch_id": identifier,
+            "status": "running",
+            "completed_steps": run.completed,
+            "total_steps": len(run.sequence),
+            "step": run.step,
+        }
         if isinstance(image, ObservationError):
             metadata["observation_error"] = {"code": image.code, "message": str(image)}
             return ToolOutcome(metadata)
