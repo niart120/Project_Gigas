@@ -10,12 +10,12 @@
 
 ```python
 def run(game):
-    game.press("B", 80)
+    game.press("B", duration_ms=80)
 
 
 def select(game, *, count):
     for _ in range(count):
-        game.press("DOWN", 80)
+        game.press("DOWN", duration_ms=80)
         game.wait(120)
     return {"steps": count}
 ```

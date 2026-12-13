@@ -1,10 +1,11 @@
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 
 import pytest
 
+from gigas.game_io.input.config import PROTOCOLS
 from gigas.game_io.input.models import InputState, InvalidSequenceError, parse_state
-from gigas.macro._sdk import Game
+from gigas.macro._sdk import Button, Game
 from gigas.services.input import InputService, OperationResult
 from tests.integration.test_input_service import Device, press
 
@@ -12,23 +13,49 @@ if TYPE_CHECKING:
     from gigas.services.input import StateSender
 
 
-@pytest.mark.parametrize(
-    ("buttons", "touch", "expected"),
-    [("A", None, InputState(("A",))), (None, (160, 120), InputState(touch=(160, 120)))],
-)
+def test_button_type_covers_supported_protocols() -> None:
+    assert set(get_args(Button.__value__)) == set().union(*(p.buttons for p in PROTOCOLS))
+
+
 def test_press_defaults_to_100_ms_without_release_delay(
     monkeypatch: pytest.MonkeyPatch,
-    buttons: str | None,
-    touch: tuple[int, int] | None,
-    expected: InputState,
 ) -> None:
     events: list[InputState | float] = []
     game = Game(lambda value: events.append(parse_state(value)))
     monkeypatch.setattr("gigas.macro._sdk.time.sleep", events.append)
 
-    game.press(buttons, touch=touch)
+    game.press("A")
+    game.press(touch=(160, 120))
 
-    assert events == [expected, 0.1, InputState()]
+    assert events == [
+        InputState(("A",)),
+        0.1,
+        InputState(),
+        InputState(touch=(160, 120)),
+        0.1,
+        InputState(),
+    ]
+
+
+def test_hold_and_set_replace_simultaneous_buttons() -> None:
+    sent: list[InputState] = []
+    game = Game(lambda value: sent.append(parse_state(value)))
+    with game.hold("B", "RIGHT") as held:
+        held.set("B", "UP")
+        held.set()
+    assert sent == [InputState(("B", "RIGHT")), InputState(("B", "UP")), InputState()]
+
+
+def test_invalid_button_arguments_send_nothing() -> None:
+    sent: list[InputState] = []
+    game = Game(lambda value: sent.append(parse_state(value)))
+    with pytest.raises(ValueError, match="ボタン"):
+        game.press("A", 100)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="ボタン"):
+        game.press(["B", "RIGHT"])  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="重複"):
+        game.press("A", "A")
+    assert not sent
 
 
 def test_hold_changes_direction_without_releasing_outer_scope() -> None:
@@ -41,8 +68,8 @@ def test_hold_changes_direction_without_releasing_outer_scope() -> None:
     with game.hold("B"), game.hold("RIGHT") as direction:
         direction.set("UP")
         with pytest.raises(InvalidSequenceError):
-            game.press("DOWN", 1)
-        game.press(["B", "A"], 1)
+            game.press("DOWN", duration_ms=1)
+        game.press("B", "A", duration_ms=1)
     assert [s.buttons for s in sent] == [
         ("B",),
         ("B", "RIGHT"),
@@ -74,9 +101,9 @@ def test_invalid_state_preserves_scope_and_exception_unwinds() -> None:
             with pytest.raises(InvalidSequenceError):
                 nested.set(right_stick=(101, 0))
             with pytest.raises(ValueError, match="ミリ秒"):
-                game.press("A", True)
+                game.press("A", duration_ms=True)
             with pytest.raises(ValueError, match="ミリ秒"):
-                game.press("A", 0)
+                game.press("A", duration_ms=0)
             raise LookupError
     assert sent == [
         InputState(("A",)),

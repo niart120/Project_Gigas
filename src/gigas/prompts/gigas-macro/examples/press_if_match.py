@@ -5,11 +5,11 @@ from typing import TYPE_CHECKING
 import cv2
 
 if TYPE_CHECKING:
-    from gigas.macro._sdk import Game
+    from gigas.macro._sdk import Button, Game
 
 
 def run(
-    game: "Game", *, template: str, x: int, y: int, button: str = "A", threshold: float = 0.98
+    game: "Game", *, template: str, x: int, y: int, button: "Button" = "A", threshold: float = 0.98
 ) -> str:
     """Match a crop at the current macro resolution.
 

@@ -39,7 +39,8 @@ def project(tmp_path: "Path") -> "Path":
 
 def test_turn_release_during_pending_poll(tmp_path: "Path", project: "Path") -> None:
     (project / "play.py").write_text(
-        "def run(game):\n    print('start')\n    game.observe()\n    game.press('A', 60000)\n",
+        "def run(game):\n    print('start')\n    game.observe()\n"
+        "    game.press('A', duration_ms=60000)\n",
         encoding="utf-8",
     )
 
@@ -100,7 +101,8 @@ def test_turn_release_during_pending_poll(tmp_path: "Path", project: "Path") -> 
                 assert (await call(client, url, "poll"))[0]["dispatch_id"] == second["dispatch_id"]
                 await call(client, url, "cancel", dispatch_id=second["dispatch_id"])
                 (project / "play.py").write_text(
-                    "def run(game):\n    game.observe()\n    game.press('B', 15)\n    return 42\n",
+                    "def run(game):\n    game.observe()\n"
+                    "    game.press('B', 'RIGHT', duration_ms=15)\n    return 42\n",
                     encoding="utf-8",
                 )
                 ids = []
@@ -143,7 +145,7 @@ def test_turn_release_during_pending_poll(tmp_path: "Path", project: "Path") -> 
             assert frames[records[-1]["payload"]["observation_id"]].is_file()
             if index == 1:
                 assert [event["payload"]["state"]["buttons"] for event in records[1:-1]] == [
-                    ["B"],
+                    ["B", "RIGHT"],
                     [],
                 ]
 
@@ -154,7 +156,7 @@ def test_goal_turn_boundary_releases_macro_before_continuation(
     tmp_path: "Path", project: "Path"
 ) -> None:
     (project / "hold.py").write_text(
-        "def run(game):\n    game.press('B', 60000)\n", encoding="utf-8"
+        "def run(game):\n    game.press('B', duration_ms=60000)\n", encoding="utf-8"
     )
 
     async def scenario() -> None:

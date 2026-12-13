@@ -4,7 +4,7 @@
 
 ```python
 def run(game, *, button="A"):
-    game.press(button, 80)
+    game.press(button, duration_ms=80)
     return {"pressed": button}
 ```
 
@@ -20,20 +20,31 @@ def run(game, *, button="A"):
 
 ## 入力引数と合成規則
 
-`press`、`hold`、`set` で使う型を次のように表記する。
+`press`、`hold`、`set` はボタン名と十字キーの方向を位置引数に1つずつ受け取る。複数指定すると同時押しになる。スティックとタッチはキーワード引数で指定する。
 
-```python
-type Buttons = str | list[str] | None
-type Pair = tuple[int, int] | None
-```
+`Button` は次の文字列を列挙した `Literal` 型。接続機器に対応する名前を使う。
+
+| 対応機器 | ボタン名 |
+|---|---|
+| 全機器 | `A`、`B`、`X`、`Y`、`L`、`R`、`ZL`、`ZR`、`HOME` |
+| 全機器の十字キー | `UP`、`RIGHT`、`DOWN`、`LEFT` |
+| CH552、PokeCon | `PLUS`、`MINUS`、`LS`、`RS`、`CAPTURE` |
+| 3DS S2/T3 | `START`、`SELECT` |
+
+スティックとタッチの型 `Pair` は `tuple[int, int] | None`。`None` はその入力を指定しないことを表す。
 
 | 引数 | 指定方法 |
 |---|---|
-| `buttons` | ボタン名1つ、または重複のない名前のリスト。例は `"A"`、`["B", "RIGHT"]` |
+| `*buttons` | 同じ呼び出しでの重複は不可。スティックやタッチだけを操作する場合は省略する |
 | `left_stick`、`right_stick` | 整数の組 `(x, y)`。各軸は −100〜100。右と下が正で、中央は `(0, 0)` |
 | `touch` | 3DSのタッチ座標 `(x, y)`。Xは0〜319、Yは0〜239の整数。観測画像の解像度にかかわらず機器の座標を使う |
 
-`None` はその入力を指定しないことを表す。ボタン名の候補はゲームMCPの `act_and_observe` の説明にある。使える入力は接続機器によって異なる。
+ボタン名をリストにまとめた場合は、`*` で展開して渡す。
+
+```python
+buttons = ["B", "RIGHT"]
+game.press(*buttons, duration_ms=200)
+```
 
 複数の保持範囲に指定したボタンは和集合になる。同じボタンを複数の範囲で保持すると、最後の保持を解除するまで押し続ける。上下や左右の反対方向の同時押し、同じスティックやタッチの複数範囲での同時指定はできない。
 
@@ -43,9 +54,8 @@ type Pair = tuple[int, int] | None
 
 ```python
 game.press(
-    buttons: Buttons = None,
+    *buttons: Button,
     duration_ms: int = 100,
-    *,
     left_stick: Pair = None,
     right_stick: Pair = None,
     touch: Pair = None,
@@ -54,7 +64,7 @@ game.press(
 
 **引数**
 
-`duration_ms` は正の整数で指定し、省略すると 100 ミリ秒になる。スティックやタッチだけを操作する場合は `buttons` を省略できる。その場合、時間を変更するには `duration_ms` をキーワードで渡す。
+`duration_ms` はキーワード専用。正の整数で指定し、省略すると 100 ミリ秒になる。
 
 **戻り値**
 
@@ -68,7 +78,7 @@ game.press(
 
 ```python
 game.press("A")
-game.press(["B", "RIGHT"], 200)
+game.press("B", "RIGHT", duration_ms=200)
 game.press("A", duration_ms=300, left_stick=(100, 0))
 game.press(left_stick=(100, 0), duration_ms=500)
 game.press(touch=(160, 120))
@@ -97,9 +107,9 @@ game.wait(duration_ms: int) -> None
 **使用例**
 
 ```python
-game.press("A", 80)
+game.press("A", duration_ms=80)
 game.wait(100)
-game.press("A", 80)
+game.press("A", duration_ms=80)
 ```
 
 ## Game.hold
@@ -108,8 +118,7 @@ game.press("A", 80)
 
 ```python
 game.hold(
-    buttons: Buttons = None,
-    *,
+    *buttons: Button,
     left_stick: Pair = None,
     right_stick: Pair = None,
     touch: Pair = None,
@@ -132,7 +141,7 @@ game.hold(
 
 ```python
 with game.hold("B"):
-    game.press("RIGHT", 200)  # B と RIGHT
+    game.press("RIGHT", duration_ms=200)  # B と RIGHT
     game.wait(100)  # B のみ
 ```
 
@@ -142,8 +151,7 @@ with game.hold("B"):
 
 ```python
 held.set(
-    buttons: Buttons = None,
-    *,
+    *buttons: Button,
     left_stick: Pair = None,
     right_stick: Pair = None,
     touch: Pair = None,
@@ -167,11 +175,11 @@ held.set(
 **使用例**
 
 ```python
-with game.hold("B"), game.hold("RIGHT") as direction:
+with game.hold("B", "RIGHT") as held:
     game.wait(200)
-    direction.set("UP")
+    held.set("B", "UP")
     game.wait(300)
-    direction.set()
+    held.set()
     game.wait(100)
 ```
 

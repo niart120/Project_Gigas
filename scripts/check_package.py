@@ -73,7 +73,7 @@ async def main():
         path=project / 'play.py'
         for fail in (False, True, False):
             await session.ready()
-            path.write_text("def run(game):\n    game.press('B', 10)\n    " +
+            path.write_text("def run(game):\n    game.press('B', duration_ms=10)\n    " +
                             ("raise ValueError('expected')" if fail else "return 42"))
             invocation=Invocation(session, MacroRequest(path.name, timeout_s=10))
             await invocation.drive(send)

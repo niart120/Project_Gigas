@@ -3,7 +3,7 @@
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -11,21 +11,40 @@ if TYPE_CHECKING:
     import numpy as np
     from numpy.typing import NDArray
 
-type Buttons = str | list[str] | None
+type Button = Literal[
+    "A",
+    "B",
+    "X",
+    "Y",
+    "L",
+    "R",
+    "ZL",
+    "ZR",
+    "HOME",
+    "UP",
+    "RIGHT",
+    "DOWN",
+    "LEFT",
+    "PLUS",
+    "MINUS",
+    "LS",
+    "RS",
+    "CAPTURE",
+    "START",
+    "SELECT",
+]
 type Pair = tuple[int, int] | None
 type _State = dict[str, object]
 
 
-def _state(buttons: Buttons, left: Pair, right: Pair, touch: Pair) -> _State:
-    names = [] if buttons is None else [buttons] if isinstance(buttons, str) else buttons
-    if (
-        not isinstance(names, list)
-        or not all(isinstance(b, str) for b in names)
-        or len(set(names)) != len(names)
-    ):
-        message = "ボタン名または重複のないボタン名のリストが必要です"
+def _state(buttons: tuple[Button, ...], left: Pair, right: Pair, touch: Pair) -> _State:
+    if not all(isinstance(button, str) for button in buttons):
+        message = "ボタン名は1つずつ位置引数に指定してください"
         raise ValueError(message)
-    result: _State = {"buttons": list(names)}
+    if len(set(buttons)) != len(buttons):
+        message = "ボタン名が重複しています"
+        raise ValueError(message)
+    result: _State = {"buttons": list(buttons)}
     for key, pair in (("left_stick", left), ("right_stick", right), ("touch", touch)):
         if pair is not None:
             if (
@@ -53,8 +72,7 @@ class Held:
 
     def set(
         self,
-        buttons: Buttons = None,
-        *,
+        *buttons: Button,
         left_stick: Pair = None,
         right_stick: Pair = None,
         touch: Pair = None,
@@ -126,8 +144,7 @@ class Game:
     @contextmanager
     def hold(
         self,
-        buttons: Buttons = None,
-        *,
+        *buttons: Button,
         left_stick: Pair = None,
         right_stick: Pair = None,
         touch: Pair = None,
@@ -146,9 +163,8 @@ class Game:
 
     def press(
         self,
-        buttons: Buttons = None,
+        *buttons: Button,
         duration_ms: int = 100,
-        *,
         left_stick: Pair = None,
         right_stick: Pair = None,
         touch: Pair = None,
@@ -163,7 +179,7 @@ class Game:
         ):
             message = "押下する入力が必要です"
             raise ValueError(message)
-        with self.hold(buttons, left_stick=left_stick, right_stick=right_stick, touch=touch):
+        with self.hold(*buttons, left_stick=left_stick, right_stick=right_stick, touch=touch):
             self.wait(duration_ms)
 
     def wait(self, duration_ms: int) -> None:
