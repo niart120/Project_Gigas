@@ -147,6 +147,7 @@ def run_loop():
 
 QApplication.exec = staticmethod(run_loop)
 entry = sys.argv[1]
+del sys.argv[1:]  # Keep the probe's arguments out of the application.
 if entry == "module":
     try:
         runpy.run_module("gigas", run_name="__main__")
