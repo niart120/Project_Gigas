@@ -23,7 +23,7 @@ dependencies = [
     "cv2-enumerate-cameras==1.4.0",
     "mcp==2.3.0",
     "numpy==2.5.4",
-    "openai-codex-cli-bin==0.177.3",
+    "openai-codex-cli-bin==0.177.4",
     "opencv-python-headless==4.14.0.94",
     "ponkan-python==0.2.1; sys_platform == 'win32'",
     "pyserial==3.5",
