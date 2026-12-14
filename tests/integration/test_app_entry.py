@@ -6,6 +6,34 @@ from pathlib import Path
 
 import pytest
 
+from gigas import __version__
+
+
+@pytest.mark.parametrize("argument", ["-h", "--help", "--version", "--ver", "--unknown", "file"])
+def test_cli_exits_before_gui(argument: str) -> None:
+    probe = """
+import sys
+sys.modules['gigas.app.bootstrap'] = None
+from gigas.app import main
+raise SystemExit(main())
+"""
+    result = subprocess.run(  # noqa: S603 -- fixed local probe
+        [sys.executable, "-c", probe, argument],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if argument in {"-h", "--help"}:
+        assert result.returncode == 0
+        assert "--version" in result.stdout
+    elif argument == "--version":
+        assert result.returncode == 0
+        assert result.stdout.strip() == f"gigas {__version__}"
+    else:
+        assert result.returncode == 2
+        assert argument in result.stderr
+
 
 @pytest.mark.parametrize("entry", ["module", "script"])
 def test_entry_opens_window_and_exits(entry: str, tmp_path: Path) -> None:
