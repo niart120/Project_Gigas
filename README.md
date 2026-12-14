@@ -25,6 +25,8 @@ uv sync
 uv run gigas
 ```
 
+`uv run gigas --help`（`-h`）で使い方を、`uv run gigas --version` でバージョンを表示します。これらの表示時はGUIを起動しません。未対応の引数を渡すとエラーで終了します。
+
 `uv run python -m gigas`でも起動できます。左上の「設定」または`Ctrl+,`で設定画面を開きます。隣のアイコンで会話サイドバーを開閉できます。保存先、項目の意味、エラー時の対処は[グローバル設定](docs/guides/settings.md)を参照してください。
 
 ## wheelから起動
