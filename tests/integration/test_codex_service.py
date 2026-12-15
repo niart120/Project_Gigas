@@ -633,7 +633,7 @@ def test_chat_archive_mcp_settings_and_shutdown_share_one_lifetime(
             )
         result = response.json()["result"]
         assert not result["isError"]
-        metadata = json.loads(result["content"][1]["text"])
+        metadata = result["_meta"]
         assert metadata["image"] == {"mime_type": "image/png", "width": 720, "height": 540}
         qtbot.waitUntil(entered.is_set)
         if close_failure:
@@ -772,7 +772,7 @@ def test_disconnect_drains_old_results_before_starting_next_conversation(
             finally:
                 release.set()
         assert not old_result["isError"]
-        old_metadata = json.loads(old_result["content"][1]["text"])
+        old_metadata = old_result["_meta"]
         qtbot.waitUntil(lambda: any(result.operation == "disconnect" for result in results))
         assert not next(result.error for result in results if result.operation == "disconnect")
         old_rows = records(old_archive)
@@ -827,7 +827,7 @@ def test_disconnect_drains_old_results_before_starting_next_conversation(
                 {"sequence": [{"kind": "press", "buttons": ["B"], "duration_ms": 1}]},
             ).json()["result"]
         assert not new_result["isError"]
-        new_metadata = json.loads(new_result["content"][1]["text"])
+        new_metadata = new_result["_meta"]
         service.shutdown()
         qtbot.waitUntil(lambda: service.wait(0))
         new_rows = records(new_archive)

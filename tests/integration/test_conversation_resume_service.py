@@ -116,7 +116,7 @@ def test_early_resume_notifications_and_mcp_observation_share_saved_records_befo
         with httpx.Client(headers=headers, trust_env=False) as client:
             observed = _call_game_tool(client, url, "observe").json()["result"]
         assert not observed.get("isError", False)
-        observation_id = json.loads(observed["content"][1]["text"])["observation_id"]
+        observation_id = observed["_meta"]["observation_id"]
         records = cwd / "records" / "stored-1"
         # RecordingService owns asynchronous saves. This barrier waits for its queue,
         # without closing the endpoint or completing the held resume request.
