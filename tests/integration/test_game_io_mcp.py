@@ -181,8 +181,8 @@ def test_http_act_returns_its_observation_and_operation(
                 assert all(button in tool["description"] for button in protocol.buttons)
                 result = (await act(client, server.url, [step])).json()["result"]
                 assert not result["isError"]
-                image, text = result["content"]
-                metadata = json.loads(text["text"])
+                (image,) = result["content"]
+                metadata = result["_meta"]
                 assert h.device.calls == [
                     "open",
                     InputState(buttons=("A",), touch=(319, 239) if protocol.touch else None),
@@ -327,7 +327,8 @@ def test_http_missing_image_keeps_completed_input_and_next_call_available(
                     assert metadata["completed_steps"] == 1
                     assert metadata["input_sent"] == "sent"
                     assert metadata["neutral"] == "sent"
-                    operation_ids.add(metadata["operation_id"])
+                    assert "operation_id" not in metadata
+                    operation_ids.add(result["_meta"]["operation_id"])
                 assert len(operation_ids) == 2
                 assert h.device.calls == [
                     "open",
@@ -516,8 +517,8 @@ def test_http_observations_return_same_images_before_saving(
                     for row in (writer.path / "events.jsonl").read_text().splitlines()
                 ]
                 for result, row in zip((first, second), rows, strict=True):
-                    image, text = result["content"]
-                    metadata = json.loads(text["text"])
+                    (image,) = result["content"]
+                    metadata = result["_meta"]
                     assert image["type"] == "image"
                     assert image["mimeType"] == "image/png"
                     assert (

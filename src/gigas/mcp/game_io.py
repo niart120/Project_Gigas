@@ -263,7 +263,7 @@ class GameIoMcpServer:
         return handle
 
     async def _observe(self) -> CallToolResult:
-        """Return the latest available video frame and its observation_id."""
+        """Return the latest available video frame as a PNG image."""
         try:
             observation = await self._observe_call()
         except ObservationError as error:
@@ -276,6 +276,7 @@ class GameIoMcpServer:
             "Execute the input sequence, release all inputs, "
             "and return the latest available video frame. "
             "Set capture_interval_ms for periodic images (32 maximum including the final image). "
+            "Samples marked missing have no image. Available samples precede the final image. "
             f"Request deadline: {TOOL_TIMEOUT_SECONDS} seconds.\n"
             + GameIoMcpServer._steps_description()
         )
@@ -427,12 +428,7 @@ def _observation_result(
     metadata = _image_metadata(observation)
     if operation_id is not None:
         metadata["operation_id"] = operation_id
-    return CallToolResult(
-        content=[
-            _image_content(observation),
-            TextContent(type="text", text=json.dumps(metadata, ensure_ascii=False)),
-        ]
-    )
+    return CallToolResult(content=[_image_content(observation)], meta=metadata)
 
 
 def _image_metadata(observation: "Observation") -> dict[str, object]:
@@ -461,26 +457,41 @@ def _unavailable() -> CallToolResult:
 
 
 def _tool_result(outcome: "ToolOutcome") -> CallToolResult:
-    metadata = dict(outcome.metadata)
+    body = dict(outcome.metadata)
+    meta = _operation_meta(body)
     reply = CallToolResult(content=[], is_error=outcome.error)
-    samples = []
+    samples: list[dict[str, object]] = []
+    sample_meta: list[dict[str, object] | None] = []
     for slot in outcome.samples:
-        details = slot.metadata()
+        details: dict[str, object] = {"offset_ms": slot.offset_ms, "step": slot.step}
         if slot.image:
             reply.content.append(_image_content(slot.image))
-            details.update(_image_metadata(slot.image))
+            sample_meta.append(_image_metadata(slot.image))
+        else:
+            details["missing"] = True
+            sample_meta.append(None)
         samples.append(details)
     if samples:
-        metadata["samples"] = samples
+        body["samples"] = samples
+        meta["samples"] = sample_meta
     if outcome.image:
         reply.content.append(_image_content(outcome.image))
-        metadata.update(_image_metadata(outcome.image))
-    reply.content.append(TextContent(type="text", text=json.dumps(metadata, ensure_ascii=False)))
+        meta.update(_image_metadata(outcome.image))
+    reply.meta = meta or None
+    reply.content.append(TextContent(type="text", text=json.dumps(body, ensure_ascii=False)))
     return reply
 
 
+def _operation_meta(body: dict[str, object]) -> dict[str, object]:
+    operation_id = body.pop("operation_id", None)
+    return {"operation_id": operation_id} if operation_id is not None else {}
+
+
 def _error_result(metadata: dict[str, object]) -> CallToolResult:
+    body = dict(metadata)
+    meta = _operation_meta(body)
     return CallToolResult(
         is_error=True,
-        content=[TextContent(type="text", text=json.dumps(metadata, ensure_ascii=False))],
+        meta=meta or None,
+        content=[TextContent(type="text", text=json.dumps(body, ensure_ascii=False))],
     )

@@ -33,7 +33,7 @@
 
 進捗は画像の取得を始める時点の値を返す。マクロの開始・照会用の画像を符号化中に次の照会が届いた場合は、進捗と `observation_error.code=BUSY` を返し、先行する画像は添付しない。
 
-途中撮影は1周期後から予定終了時刻の手前まで行う。予定枚数は最終画像を含めて32枚まで。超過時の `INVALID_INTERVAL` 応答には最短間隔 `min_interval_ms` を含み、入力は送らない。途中記録 `samples` は予定順で、`offset_ms` は開始からの予定時点、`step` は撮影時の操作番号、`observation_id` は撮れなかった場合に null となる。画像ブロックは取得できた途中画像、最終画像の順。撮影の遅れや失敗で入力を遅らせず、列が中断・失敗した場合にも取得済みの画像を保持する。
+途中撮影は1周期後から予定終了時刻の手前まで行う。予定枚数は最終画像を含めて32枚まで。超過時の `INVALID_INTERVAL` 応答には最短間隔 `min_interval_ms` を含み、入力は送らない。途中記録 `samples` は予定順で、`offset_ms` は開始からの予定時点、`step` は撮影時の操作番号を示す。操作番号が不明なら `step` は null とし、画像のない枠だけに `missing: true` を付ける。画像ブロックは取得できた途中画像、最終画像の順。撮影の遅れや失敗で入力を遅らせず、列が中断・失敗した場合にも取得済みの画像を保持する。
 
 非同期実行の寿命は開始ターンまで。自然終了・中止後は接続内で直近の非同期実行1件を保持する。次の実行が終了するまでは前回のIDを照会できる。参照対象外なら `UNKNOWN_DISPATCH` を返す。固定列の `dispatch_id` は記録の `operation_id` と共通。マクロの記録には `dispatch_id` を使う。
 
@@ -43,11 +43,17 @@
 
 `tools/list`は、`observe`に`destructiveHint: false`・`openWorldHint: false`、`act_and_observe`に`readOnlyHint: false`・`destructiveHint: true`・`idempotentHint: false`・`openWorldHint: true`を公開します。これらの情報は承認や成功の保証ではありません。
 
-成功時は完成PNGのimage contentと、`observation_id`、`captured_at`、`source_frame`、`image`のJSON text contentを返します。入力時は`operation_id`を添えます。MCPで画像を再符号化せず、保存も同じObservationを使います。画像ファイルが応答時点で保存済みであることは保証しません。
+## 画像とメタデータ
+
+`observe()` と途中撮影を指定しない `act_and_observe(sequence)` の成功時は、`content` にPNG画像を1枚だけ返します。クライアントは成功時のテキストを前提にせず、ImageContent を読み取ってください。途中撮影を指定した場合や非同期操作では、進捗や結果を示すJSONも従来どおり TextContent で返します。照会・中止に使う `dispatch_id` はこのJSONに含めます。
+
+記録や診断用の情報は全ツールで応答の `_meta` に置きます。画像があれば `observation_id`、`captured_at`、`source_frame`（世代、通番、元の幅・高さ）、`image`（MIMEタイプ、幅・高さ）を含めます。同期操作の `operation_id` は発行済みの場合だけ、失敗時も `_meta` に含めます。これらの項目は本文には重複させません。マクロの戻り値 `value` 内の同名キーはそのまま返します。
+
+途中撮影の `_meta.samples` は本文の `samples` と同じ順序・長さで、各枠に上記の画像情報を置き、欠測した枠は null にします。枠がなければ両方の配列を省略し、全枠欠測なら両方を残します。最終画像がある場合だけその情報を `_meta` 直下に置きます。MCPで画像を再符号化せず、保存も同じObservationを使います。画像ファイルが応答時点で保存済みであることは保証しません。
 
 `observation_id`は、PNG符号化後のGIGAS実行PCのローカル時刻を表す`YYYYMMDDTHHMMSS-mmm`形式です。同じ観測サービスで直前のIDと重なると、時刻を取り直します。画像名と重複時の扱いは[記録付き観測API](../data/recorded-observation.md#画像と入力結果)を参照してください。
 
-途中記録のない同期要求の失敗は画像なしの`isError: true`とし、`code`・`message`を返します。入力要求では判明した`phase`、`completed_steps`、`input_sent`、`neutral`、受理した操作の`operation_id`も返します。観測だけが失敗した場合はMCPのcodeとphaseに観測エラーを示し、入力の完了要素数・送出・解除結果を保持します。保存失敗は既に返した応答を変更せず、記録側の診断通知で扱います。
+途中記録のない同期要求の失敗は画像なしの`isError: true`とし、`code`・`message`を返します。入力要求では判明した`phase`、`completed_steps`、`input_sent`、`neutral`も本文に返します。観測だけが失敗した場合はMCPのcodeとphaseに観測エラーを示し、入力の完了要素数・送出・解除結果を保持します。保存失敗は既に返した応答を変更せず、記録側の診断通知で扱います。
 
 ## 待機期限と停止
 

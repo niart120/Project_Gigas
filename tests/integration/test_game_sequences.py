@@ -11,6 +11,7 @@ from gigas.game_io.capture import CaptureSnapshot
 from gigas.game_io.input.models import InputState, InputStep
 from gigas.game_io.observation import Observation
 from gigas.macro.session import Invocation, MacroRequest, MacroSession
+from gigas.mcp.game_io import _tool_result
 from gigas.services._game_io_tools import GameOperations
 from gigas.storage.records import GameIoRecordWriter
 from tests.integration.test_conversation_execution import Conversation
@@ -34,9 +35,7 @@ def game(tmp_path: Path) -> "Iterator[Harness]":
         writer.close()
 
 
-async def call(
-    client: httpx.AsyncClient, url: str, name: str, **arguments: object
-) -> tuple[dict, list]:
+async def raw_call(client: httpx.AsyncClient, url: str, name: str, **arguments: object) -> dict:
     response = await client.post(
         url,
         json={
@@ -47,8 +46,24 @@ async def call(
         },
     )
     response.raise_for_status()
-    blocks = response.json()["result"]["content"]
-    return json.loads(blocks[-1]["text"]), blocks[:-1]
+    return response.json()["result"]
+
+
+async def call(
+    client: httpx.AsyncClient, url: str, name: str, **arguments: object
+) -> tuple[dict, list]:
+    result = await raw_call(client, url, name, **arguments)
+    blocks = result["content"]
+    if blocks[-1]["type"] == "image":
+        assert name == "observe"
+        return {}, blocks
+    data = json.loads(blocks[-1]["text"])
+    assert "operation_id" not in data
+    assert "observation_id" not in data
+    if len(blocks) > 1:
+        assert result["_meta"]["observation_id"]
+        assert "dispatch_id" not in result["_meta"]
+    return data, blocks[:-1]
 
 
 def test_http_dispatch_poll_cancel_and_retention(game: Harness) -> None:
@@ -125,17 +140,23 @@ def test_sync_periodic_images_and_preflight(game: Harness) -> None:
                 )
                 assert invalid["min_interval_ms"] == 625
                 assert game.device.calls == ["open"]
-                data, images = await call(
+                result = await raw_call(
                     client,
                     server.url,
                     "act_and_observe",
                     sequence=[press(duration=300).to_json(), press("B", 450).to_json()],
                     capture_interval_ms=200,
                 )
+                *images, text = result["content"]
+                data = json.loads(text["text"])
+                meta = result["_meta"]
+                assert "operation_id" not in data
+                assert "observation_id" not in data
                 assert data["status"] == "completed"
                 slots = data["samples"]
                 assert [slot["offset_ms"] for slot in slots] == [200, 400, 600]
                 assert [slot["step"] for slot in slots] == [1, 2, 2]
+                assert all(set(slot) == {"offset_ms", "step"} for slot in slots)
                 assert len(images) == 4
                 assert all(image["type"] == "image" for image in images)
                 assert game.device.calls == [
@@ -149,9 +170,56 @@ def test_sync_periodic_images_and_preflight(game: Harness) -> None:
             await game.close()
         end = next(e["payload"] for e in game.records() if e["type"] == "input.operation_finished")
         assert isinstance(end, dict)
+        assert meta["operation_id"] == end["operation_id"]
+        slots = meta["samples"]
         assert [s["observation_id"] for s in end["samples"]] == [s["observation_id"] for s in slots]
-        for image_id in [data["observation_id"], *(s["observation_id"] for s in slots)]:
+        for image_id in [meta["observation_id"], *(s["observation_id"] for s in slots)]:
             assert (game.writer.path / "observations" / f"{image_id}.png").is_file()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("interval", [100, 300])
+def test_http_no_frames_preserves_sample_slots(game: Harness, interval: int) -> None:
+    async def scenario() -> None:
+        game.snapshot = CaptureSnapshot()
+        await game.service.connect(game.device)
+        server = server_for(game)
+        await server.start()
+        try:
+            async with client_for(server) as client:
+                await initialize(client, server.url)
+                reply = await raw_call(
+                    client,
+                    server.url,
+                    "act_and_observe",
+                    sequence=[press(duration=300).to_json()],
+                    capture_interval_ms=interval,
+                )
+        finally:
+            await server.close()
+            await game.close()
+        assert reply["isError"]
+        (text,) = reply["content"]
+        body = json.loads(text["text"])
+        assert body["observation_error"]["code"] == "DEVICE_UNAVAILABLE"
+        assert body["neutral"] == "sent"
+        meta = reply["_meta"]
+        assert "observation_id" not in meta
+        if interval == 300:
+            assert "samples" not in body
+            assert "samples" not in meta
+        else:
+            assert meta["samples"] == [None, None]
+            assert [slot["offset_ms"] for slot in body["samples"]] == [100, 200]
+            assert all(slot["missing"] and "step" in slot for slot in body["samples"])
+            end = next(
+                e["payload"] for e in game.records() if e["type"] == "input.operation_finished"
+            )
+            assert isinstance(end, dict)
+            assert all(
+                s["observation_id"] is None and s["captured_at"] is None for s in end["samples"]
+            )
 
     asyncio.run(scenario())
 
@@ -197,6 +265,19 @@ def test_partial_samples_survive_failed_transition_during_slow_capture(
             assert outcome.samples[0].image is not None
             assert any(slot.image is None for slot in outcome.samples[1:])
             assert all(slot.offset_ms < 500 for slot in outcome.samples)
+            reply = _tool_result(outcome).model_dump(by_alias=True)
+            *images, text = reply["content"]
+            slots = json.loads(text["text"])["samples"]
+            assert len(images) == sum(s.image is not None for s in outcome.samples)
+            for slot, meta, sample in zip(
+                slots, reply["_meta"]["samples"], outcome.samples, strict=True
+            ):
+                if sample.image is None:
+                    assert slot["missing"] is True
+                    assert meta is None
+                else:
+                    assert "missing" not in slot
+                    assert meta["observation_id"] == sample.image.observation_id
         finally:
             finish_capture.set()
             await task

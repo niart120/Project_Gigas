@@ -155,7 +155,8 @@ def test_turn_release_during_pending_poll(tmp_path: "Path", project: "Path") -> 
                 await call(client, url, "cancel", dispatch_id=second["dispatch_id"])
                 (project / "play.py").write_text(
                     "def run(game):\n    game.observe()\n"
-                    "    game.press('B', 'RIGHT', duration_ms=15)\n    return 42\n",
+                    "    game.press('B', 'RIGHT', duration_ms=15)\n"
+                    "    return {'operation_id': 42, 'observation_id': 7}\n",
                     encoding="utf-8",
                 )
                 ids = []
@@ -164,7 +165,7 @@ def test_turn_release_during_pending_poll(tmp_path: "Path", project: "Path") -> 
                         client, url, "run_macro", path="play.py", debug=debug, wait_s=10
                     )
                     assert result["status"] == "completed", result
-                    assert result["value"] == 42
+                    assert result["value"] == {"operation_id": 42, "observation_id": 7}
                     assert result["inputs"] == 2
                     assert result["observations"] == 1
                     assert len(images) == 1
@@ -194,7 +195,7 @@ def test_turn_release_during_pending_poll(tmp_path: "Path", project: "Path") -> 
                 "macro.finished",
             ]
             assert records[-1]["payload"]["neutral"] == "sent"
-            assert records[-1]["payload"]["value"] == 42
+            assert records[-1]["payload"]["value"] == {"operation_id": 42, "observation_id": 7}
             assert frames[records[-1]["payload"]["observation_id"]].is_file()
             if index == 1:
                 assert [event["payload"]["state"]["buttons"] for event in records[1:-1]] == [
