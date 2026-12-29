@@ -143,7 +143,7 @@ output-format = "concise"
 
 [tool.pytest.ini_options]
 qt_api = "pyside6"
-addopts = "-ra --strict-config --strict-markers --basetemp=tmp/pytest"
+addopts = "-ra --strict-config --strict-markers"
 testpaths = ["tests"]
 xfail_strict = true
 empty_parameter_set_mark = "fail_at_collect"
